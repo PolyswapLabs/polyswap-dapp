@@ -9,6 +9,7 @@ import { calculateOrderHash, decodeStaticInput } from "../eventDecoder";
 import type { ConditionalOrderParams } from "@/backend/interfaces/PolyswapOrder";
 import { createLogger } from "@/backend/logger";
 import { activateSentinel } from "@/backend/services/polymarketSentinelService";
+import { cowShedAddress, pollerScheduleId } from "@/lib/cowShed";
 
 const log = createLogger("conditional-order");
 
@@ -142,18 +143,32 @@ async function processConditionalOrderCreated(
       timeout: 5 * 60 * 1000,
     });
     if (receipt.status !== "success") {
-      log.warn(`Safe authorization tx ${eventLog.transactionHash} reverted; skipping`);
+      log.warn(`authorization tx ${eventLog.transactionHash} reverted; skipping`);
       return;
     }
   } catch (error) {
-    log.error(`Safe authorization tx ${eventLog.transactionHash} was not confirmed:`, error);
+    log.error(`authorization tx ${eventLog.transactionHash} was not confirmed:`, error);
     return;
   }
+
+  // An order owned by its receiver's CoW Shed comes from that EOA; otherwise the owner is a Safe.
+  const receiver = data.receiver as Address;
+  const isCowShed = cowShedAddress(receiver).toLowerCase() === decoded.owner.toLowerCase();
 
   let persisted: { orderId: number; sentinelId: number | null; serverCreated: boolean } | undefined;
   try {
     persisted = await DatabaseService.upsertLiveOrderFromEvent({
       owner: decoded.owner,
+      ownerType: isCowShed ? "cowshed" : "safe",
+      account: isCowShed ? receiver : decoded.owner,
+      pollerScheduleId: isCowShed
+        ? pollerScheduleId({
+            funder: receiver,
+            handler: decoded.params.handler as Address,
+            owner: decoded.owner,
+            salt: decoded.params.salt as Hex,
+          })
+        : null,
       orderHash,
       handler: decoded.params.handler,
       salt: decoded.params.salt,

@@ -1,36 +1,35 @@
 import { type NextRequest, NextResponse } from "next/server";
-import {
-  encodeFunctionData,
-  erc20Abi,
-  getAddress,
-  isAddress,
-  maxUint256,
-  type Address,
-} from "viem";
+import { encodeFunctionData, erc20Abi, isAddress, maxUint256, type Address, type Hex } from "viem";
 import { DatabaseService } from "../../../../backend/services/databaseService";
-import { TransactionEncodingService } from "../../../../backend/services/transactionEncodingService";
+import {
+  COMPOSABLE_COW_ADDRESS,
+  TransactionEncodingService,
+  VAULT_RELAYER_ADDRESS,
+} from "../../../../backend/services/transactionEncodingService";
 import { buildFallbackHandlerSetupTx } from "../../../../backend/services/safeFallbackHandlerService";
 import { getClobAvailability } from "../../../../backend/services/polymarketStatusService";
 import { getOrCreateSentinel } from "../../../../backend/services/polymarketSentinelService";
-import { type PolyswapOrderData } from "../../../../backend/interfaces/PolyswapOrder";
+import type { ConditionalOrderParams } from "../../../../backend/interfaces/PolyswapOrder";
 import { createLogger } from "../../../../backend/logger";
-import { isOrderCreationDisabled, isPolymarketSentinelPostOnly } from "@/lib/runtimeFlags";
+import {
+  isEoaOrdersEnabled,
+  isOrderCreationDisabled,
+  isPolymarketSentinelPostOnly,
+} from "@/lib/runtimeFlags";
 import type { DatabasePolymarketSentinel } from "@/backend/interfaces/PolyswapOrder";
 import { toPublicPolyswapOrder } from "@/backend/utils/publicPolyswapOrder";
 import { createApiErrorResponder } from "@/lib/apiError";
 import { fetchClobBestAsk } from "@/services/polymarket";
 import { checkPostOnlyBuy, postOnlyCrossingMessage } from "@/lib/postOnlyOrder";
 import { CowAppDataService } from "@/backend/services/cowAppDataService";
+import { prepareCowShedOrder } from "@/backend/services/cowShedOrderService";
+import { getPublicClient } from "@/backend/listener/blockchainProvider";
+import { detectAccountKind } from "@/lib/accountKind";
+import { COMPOSABLE_COW_POLLER } from "@/lib/cowShed";
+import type { CowShedOrderTxs, SafeOrderTxs } from "@/services/api";
 
 const log = createLogger("api-orders");
 const apiError = createApiErrorResponder("api-orders");
-
-const VAULT_RELAYER: Address = getAddress(
-  process.env.VAULT_RELAYER ?? "0xC92E8bdf79f0507f65a392b0ab4667716BFE0110"
-);
-const COMPOSABLE_COW: Address = getAddress(
-  process.env.COMPOSABLE_COW ?? "0xfdaFc9d1902f4e0b84f65F49f244b32b31013b74"
-);
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_DEADLINE_DAYS = 30;
@@ -169,7 +168,11 @@ export async function GET(request: NextRequest) {
         offsetNum
       );
     } else {
-      orders = await DatabaseService.getPolyswapOrdersByOwner(ownerRaw ?? "", limitNum, offsetNum);
+      orders = await DatabaseService.getPolyswapOrdersByAccount(
+        ownerRaw ?? "",
+        limitNum,
+        offsetNum
+      );
     }
 
     return NextResponse.json({
@@ -201,10 +204,13 @@ export async function GET(request: NextRequest) {
  *       - Orders
  *     summary: Create a new order (consolidated)
  *     description: >
- *       Creates a draft DB row, prepares a shared Polymarket sentinel, builds
- *       ComposableCoW calldata, and returns both a single-tx and an
- *       approve+create batch. The sentinel is posted only after confirmed
- *       Safe authorization.
+ *       Creates a draft DB row, prepares a shared Polymarket sentinel and
+ *       returns the transactions authorising the conditional order. The
+ *       response is discriminated by `kind`: `safe` returns a single-tx and an
+ *       approve+create batch for the Safe; `cowshed` (EOA wallets) returns an
+ *       optional ComposableCowPoller approval plus one setup tx executed
+ *       through the EOA's CoW Shed. The sentinel is posted only after the
+ *       on-chain authorization is confirmed.
  *     requestBody:
  *       required: true
  *       content:
@@ -223,7 +229,7 @@ export async function GET(request: NextRequest) {
  *       200:
  *         description: Order bundle created
  *       400:
- *         description: Validation error
+ *         description: Validation error, or unsupported wallet
  *       404:
  *         description: Market not found
  *       502:
@@ -290,7 +296,9 @@ export async function POST(request: NextRequest) {
     // isAddress is a type guard — these are now Address
     const sellToken: Address = sellTokenRaw;
     const buyToken: Address = buyTokenRaw;
-    const owner: Address = ownerRaw;
+    // `owner` in the request is the connected wallet; the on-chain order owner
+    // is the wallet itself for Safes, or its CoW Shed for EOAs.
+    const account: Address = ownerRaw;
 
     if (
       typeof body.sellAmount !== "string" ||
@@ -355,6 +363,24 @@ export async function POST(request: NextRequest) {
       if (startDate < new Date(now.getTime() - 60_000)) {
         return apiError({ status: 400, error: "startDate must not be in the past" });
       }
+    }
+
+    const accountKind = await detectAccountKind(getPublicClient(), account);
+    if (accountKind === "unsupported") {
+      return apiError({
+        status: 400,
+        error: "Unsupported wallet",
+        message: "PolySwap supports Safe wallets and regular (EOA) wallets.",
+        code: "UNSUPPORTED_WALLET",
+      });
+    }
+    if (accountKind === "eoa" && !isEoaOrdersEnabled()) {
+      return apiError({
+        status: 400,
+        error: "Wallet not supported yet",
+        message: "Orders from regular wallets are not enabled yet. Please connect a Safe.",
+        code: "EOA_ORDERS_DISABLED",
+      });
     }
 
     const market = await DatabaseService.getMarketById(marketId);
@@ -480,37 +506,94 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    const appData = await CowAppDataService.createHashOrDefault();
-
-    const orderData: PolyswapOrderData = {
+    const order = {
       sellToken,
       buyToken,
-      receiver: owner,
       sellAmount,
       minBuyAmount,
       t0: Math.floor(startDate.getTime() / 1000).toString(),
       t: Math.floor(deadline.getTime() / 1000).toString(),
       polymarketOrderHash: sentinel.polymarket_order_hash,
-      appData,
       polymarketMakerAmount: sentinel.polymarket_maker_amount,
     };
 
-    const params = TransactionEncodingService.createConditionalOrderParams(orderData, {
-      negRisk: market.neg_risk,
-    });
-    const createCalldata = TransactionEncodingService.encodeCreateWithContextCallData(params);
-    const orderHash = TransactionEncodingService.calculateOrderHash(params);
-    const approveCalldata = encodeFunctionData({
-      abi: erc20Abi,
-      functionName: "approve",
-      args: [VAULT_RELAYER, maxUint256],
-    });
+    let prepared: {
+      owner: Address;
+      params: ConditionalOrderParams;
+      appData: Hex;
+      pollerScheduleId: Hex | null;
+      txs: SafeOrderTxs | CowShedOrderTxs;
+    };
+    if (accountKind === "safe") {
+      const appData = await CowAppDataService.createHashOrDefault();
+      const params = TransactionEncodingService.createConditionalOrderParams(
+        { ...order, receiver: account, appData },
+        { negRisk: market.neg_risk }
+      );
+      const createTx = {
+        to: COMPOSABLE_COW_ADDRESS,
+        data: TransactionEncodingService.encodeCreateWithContextCallData(params) as Hex,
+        value: "0",
+      };
+      const approveCalldata = encodeFunctionData({
+        abi: erc20Abi,
+        functionName: "approve",
+        args: [VAULT_RELAYER_ADDRESS, maxUint256],
+      });
+      prepared = {
+        owner: account,
+        params,
+        appData,
+        pollerScheduleId: null,
+        txs: {
+          kind: "safe",
+          tx: createTx,
+          batchTx: [{ to: sellToken, data: approveCalldata, value: "0" }, createTx],
+          // Fresh Safes need CoW's ExtensibleFallbackHandler; the frontend prepends
+          // this self-call to whichever path it submits. Null when not needed.
+          fallbackSetupTx: await buildFallbackHandlerSetupTx(account),
+          vaultRelayer: VAULT_RELAYER_ADDRESS,
+        },
+      };
+    } else {
+      try {
+        const cowShed = await prepareCowShedOrder({
+          account,
+          negRisk: market.neg_risk,
+          order,
+        });
+        prepared = {
+          owner: cowShed.owner,
+          params: cowShed.params,
+          appData: cowShed.appData,
+          pollerScheduleId: cowShed.pollerScheduleId,
+          txs: {
+            kind: "cowshed",
+            shed: cowShed.owner,
+            shedDeployed: cowShed.shedDeployed,
+            poller: COMPOSABLE_COW_POLLER,
+            approvalTx: cowShed.approvalTx,
+            setupTx: cowShed.setupTx,
+          },
+        };
+      } catch (error) {
+        return apiError({
+          status: 503,
+          error: "Order setup unavailable",
+          message: "Could not prepare your order with CoW Protocol. Please try again.",
+          code: "COW_SHED_SETUP_FAILED",
+          cause: error,
+        });
+      }
+    }
+
+    const orderHash = TransactionEncodingService.calculateOrderHash(prepared.params);
 
     let orderId: number;
     try {
       orderId = await DatabaseService.insertPolyswapOrderFromForm({
         orderHash,
-        handler: params.handler,
+        handler: prepared.params.handler,
         sellToken,
         buyToken,
         sellAmount,
@@ -518,12 +601,16 @@ export async function POST(request: NextRequest) {
         startDate: startDate.toISOString(),
         deadline: deadline.toISOString(),
         marketId,
-        owner,
+        owner: prepared.owner,
+        ownerType: accountKind === "safe" ? "safe" : "cowshed",
+        account,
+        receiver: account,
+        pollerScheduleId: prepared.pollerScheduleId,
         outcomeSelected: selectedOutcome,
         betPercentageValue: betPercentage,
         polymarketOrderHash: sentinel.polymarket_order_hash,
-        appData,
-        salt: params.salt,
+        appData: prepared.appData,
+        salt: prepared.params.salt,
         explicitDeadline,
         polymarketMakerAmount: sentinel.polymarket_maker_amount,
         sentinelId: sentinel.id,
@@ -532,27 +619,15 @@ export async function POST(request: NextRequest) {
       return apiError({ status: 500, error: "Failed to save order", cause: dbError });
     }
 
-    // --- Detect fresh Safes that haven't installed CoW's ExtensibleFallbackHandler
-    // yet. The setup self-call is returned alongside the order bundle so the
-    // frontend can prepend it to whichever path it submits (single create vs.
-    // approve+create). Failures here are non-fatal — we just skip the prepend.
-    const fallbackSetupTx = await buildFallbackHandlerSetupTx(owner as Address);
-
     return NextResponse.json({
       success: true,
       data: {
         orderId,
         polymarketOrderHash: sentinel.polymarket_order_hash,
         orderHash,
-        tx: { to: COMPOSABLE_COW, data: createCalldata, value: "0" },
-        batchTx: [
-          { to: sellToken, data: approveCalldata, value: "0" },
-          { to: COMPOSABLE_COW, data: createCalldata, value: "0" },
-        ],
-        fallbackSetupTx,
         sellToken,
         sellAmount,
-        vaultRelayer: VAULT_RELAYER,
+        ...prepared.txs,
       },
     });
   } catch (error) {

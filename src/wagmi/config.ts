@@ -2,7 +2,7 @@
 
 import { createConfig } from "wagmi";
 import { polygon } from "wagmi/chains";
-import { safe, walletConnect } from "wagmi/connectors";
+import { injected, safe, walletConnect } from "wagmi/connectors";
 import { resilientHttp } from "@/lib/rpc/resilientHttp";
 
 const projectId = process.env.NEXT_PUBLIC_WC_PROJECT_ID;
@@ -12,9 +12,9 @@ if (!projectId) {
 
 export const config = createConfig({
   chains: [polygon],
-  // The dApp is Safe-only. Disable EIP-6963 auto-discovery so wagmi doesn't
-  // surface MetaMask/Rabby/Coinbase Wallet etc. in the connector list.
-  multiInjectedProviderDiscovery: false,
+  // EIP-6963 discovery surfaces browser wallets (MetaMask, Rabby…) for EOA
+  // orders. WalletModal only lists them when EOA orders are enabled.
+  multiInjectedProviderDiscovery: true,
   transports: {
     [polygon.id]: resilientHttp(process.env.NEXT_PUBLIC_RPC_URL),
   },
@@ -29,6 +29,8 @@ export const config = createConfig({
       allowedDomains: [/^app\.safe\.global$/, /^safe\.global$/],
       debug: process.env.NODE_ENV !== "production",
     }),
+    // Fallback for browser wallets that don't announce themselves via EIP-6963.
+    injected(),
     walletConnect({
       projectId,
       metadata: {

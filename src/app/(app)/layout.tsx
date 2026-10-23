@@ -6,6 +6,7 @@ import { RuntimeConfigProvider } from "@/components/providers/RuntimeConfigProvi
 import { UnavailableModal } from "@/components/modals/UnavailableModal";
 import {
   isDappMaintenanceMode,
+  isEoaOrdersEnabled,
   isOrderCreationDisabled,
   isPolymarketSentinelPostOnly,
 } from "@/lib/runtimeFlags";
@@ -25,6 +26,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       <RuntimeConfigProvider
         orderCreationDisabled={isOrderCreationDisabled()}
         polymarketSentinelPostOnly={isPolymarketSentinelPostOnly()}
+        eoaOrdersEnabled={isEoaOrdersEnabled()}
       >
         <ClientWeb3Provider>
           <WalletModalProvider>

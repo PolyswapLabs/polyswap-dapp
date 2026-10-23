@@ -125,7 +125,7 @@ export async function DELETE(
       timestamp: body.timestamp,
       chainId: 137,
       signature: body.signature,
-      expectedAddress: order.owner,
+      expectedAddress: order.account,
       publicClient: getPublicClient(),
     });
     if (!verification.valid) {
@@ -136,7 +136,7 @@ export async function DELETE(
 
     const posthog = getPostHogClient();
     posthog.capture({
-      distinctId: order.owner.toLowerCase(),
+      distinctId: order.account.toLowerCase(),
       event: "swap_draft_cancelled",
       properties: { order_id: orderId },
     });

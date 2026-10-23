@@ -14,6 +14,7 @@ import { type DatabaseMarket } from "../interfaces/Database";
 import { RECOMMENDATION_POLICY } from "../../lib/marketRecommendations";
 import { CRYPTO_RELEVANT_CATEGORIES, type MarketCategory } from "../../types/design";
 import {
+  type OrderOwnerType,
   type PolyswapOrderData,
   type PolyswapOrderRecord,
   type DatabasePolyswapOrder,
@@ -93,6 +94,10 @@ function toPolyswapOrderRow(o: PrismaPolyswapOrder): DatabasePolyswapOrder {
     id: o.id,
     order_hash: o.orderHash,
     owner: o.owner,
+    owner_type: o.ownerType as OrderOwnerType,
+    account: o.account,
+    receiver: o.receiver,
+    poller_schedule_id: o.pollerScheduleId,
     handler: o.handler ?? "",
     sell_token: o.sellToken,
     buy_token: o.buyToken,
@@ -551,6 +556,10 @@ export class DatabaseService {
     deadline: string;
     marketId: string;
     owner: string;
+    ownerType: OrderOwnerType;
+    account: string;
+    receiver: string;
+    pollerScheduleId: string | null;
     outcomeSelected: string;
     betPercentageValue: number;
     polymarketOrderHash: string;
@@ -563,6 +572,10 @@ export class DatabaseService {
     const created = await prisma.polyswapOrder.create({
       data: {
         owner: orderData.owner.toLowerCase(),
+        ownerType: orderData.ownerType,
+        account: orderData.account.toLowerCase(),
+        receiver: orderData.receiver.toLowerCase(),
+        pollerScheduleId: orderData.pollerScheduleId,
         orderHash: orderData.orderHash,
         handler: orderData.handler.toLowerCase(),
         sellToken: orderData.sellToken.toLowerCase(),
@@ -597,6 +610,10 @@ export class DatabaseService {
     const data: Prisma.PolyswapOrderUncheckedCreateInput = {
       orderHash: order.orderHash,
       owner: order.owner.toLowerCase(),
+      ownerType: order.ownerType,
+      account: order.account.toLowerCase(),
+      receiver: order.receiver.toLowerCase(),
+      pollerScheduleId: order.pollerScheduleId ?? null,
       handler: order.handler.toLowerCase(),
       sellToken: order.sellToken.toLowerCase(),
       buyToken: order.buyToken.toLowerCase(),
@@ -621,6 +638,10 @@ export class DatabaseService {
       create: data,
       update: {
         owner: data.owner,
+        ownerType: data.ownerType,
+        account: data.account,
+        receiver: data.receiver,
+        pollerScheduleId: data.pollerScheduleId,
         handler: data.handler,
         sellToken: data.sellToken,
         buyToken: data.buyToken,
@@ -650,6 +671,10 @@ export class DatabaseService {
    */
   static async upsertLiveOrderFromEvent(input: {
     owner: string;
+    /** Used only when no draft exists; drafts already carry the server-side classification. */
+    ownerType: OrderOwnerType;
+    account: string;
+    pollerScheduleId: string | null;
     orderHash: string;
     handler: string;
     salt: string;
@@ -693,6 +718,10 @@ export class DatabaseService {
     const orderId = await this.insertPolyswapOrder({
       orderHash: input.orderHash,
       owner: ownerLc,
+      ownerType: input.ownerType,
+      account: input.account,
+      receiver: input.data.receiver,
+      pollerScheduleId: input.pollerScheduleId,
       handler: input.handler.toLowerCase(),
       sellToken: input.data.sellToken,
       buyToken: input.data.buyToken,
@@ -712,12 +741,13 @@ export class DatabaseService {
     return { orderId, sentinelId: null, serverCreated: false };
   }
 
-  static async getPolyswapOrdersByOwner(
-    ownerAddress: string,
+  /** Orders signed by `account` (a Safe, or an EOA whose orders are owned by its CoW Shed). */
+  static async getPolyswapOrdersByAccount(
+    account: string,
     limit: number = 100,
     offset: number = 0
   ): Promise<DatabasePolyswapOrder[]> {
-    const where = ownerAddress.trim() ? { owner: ownerAddress.toLowerCase() } : undefined;
+    const where = account.trim() ? { account: account.toLowerCase() } : undefined;
     const rows = await prisma.polyswapOrder.findMany({
       where,
       orderBy: { createdAt: "desc" },

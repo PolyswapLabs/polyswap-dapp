@@ -4,6 +4,7 @@ import {
   ContractFunctionExecutionError,
   decodeErrorResult,
   encodeAbiParameters,
+  erc20Abi,
   getAddress,
 } from "viem";
 import { getPublicClient } from "../blockchainProvider";
@@ -15,6 +16,7 @@ import composableCowAbi from "@/abi/composableCoW.json";
 import type { DatabasePolyswapOrder } from "@/backend/interfaces/PolyswapOrder";
 import { createLogger } from "@/backend/logger";
 import { activateSentinel } from "@/backend/services/polymarketSentinelService";
+import { COMPOSABLE_COW_POLLER, composableCowPollerAbi, orderDigestFromUid } from "@/lib/cowShed";
 
 const log = createLogger("order-health");
 
@@ -113,11 +115,11 @@ const ORDER_DATA_TUPLE_V2 = [...ORDER_DATA_TUPLE, { type: "uint256" }] as const;
  * Reconstruct staticInput from a DB row, byte-identical to the on-chain commit (else H(params)
  * mismatches → SingleOrderNotAuthed). Pre-makerAmount orders have a null column → legacy 9-field layout.
  */
-function reconstructStaticInput(order: DatabasePolyswapOrder): Hex {
+export function reconstructStaticInput(order: DatabasePolyswapOrder): Hex {
   const base = [
     order.sell_token as Address,
     order.buy_token as Address,
-    order.owner as Address,
+    order.receiver as Address,
     BigInt(order.sell_amount),
     BigInt(order.min_buy_amount),
     BigInt(Math.floor(new Date(order.start_time).getTime() / 1000)),
@@ -191,6 +193,9 @@ async function checkOne(order: DatabasePolyswapOrder): Promise<void> {
       await DatabaseService.markGateOpened(order.id);
       await DatabaseService.markSentinelFilledForOrder(order.id);
     }
+    await checkCowShedFunding(order).catch((err: unknown) =>
+      log.warn(`order ${order.id}: funding check failed`, err)
+    );
   } catch (err) {
     const data = extractRevertData(err);
     if (!data) {
@@ -275,6 +280,44 @@ async function checkOne(order: DatabasePolyswapOrder): Promise<void> {
     } else if (TERMINAL_ERRORS.has(decoded.name)) {
       await DatabaseService.updateOrderStatusById(order.id, "errored");
     }
+  }
+}
+
+/**
+ * CoW Shed orders are funded at settlement by the poller pulling the sell amount
+ * from the EOA. Once tradeable, flag a balance/allowance shortfall that would
+ * leave the order unfillable.
+ */
+async function checkCowShedFunding(order: DatabasePolyswapOrder): Promise<void> {
+  if (order.owner_type !== "cowshed" || !order.poller_schedule_id || !order.order_uid) return;
+  const sellToken = order.sell_token as Address;
+  const account = order.account as Address;
+  const [funded, balance, allowance] = await getPublicClient().multicall({
+    allowFailure: false,
+    contracts: [
+      {
+        address: COMPOSABLE_COW_POLLER,
+        abi: composableCowPollerAbi,
+        functionName: "funded",
+        args: [order.poller_schedule_id as Hex, orderDigestFromUid(order.order_uid)],
+      },
+      { address: sellToken, abi: erc20Abi, functionName: "balanceOf", args: [account] },
+      {
+        address: sellToken,
+        abi: erc20Abi,
+        functionName: "allowance",
+        args: [account, COMPOSABLE_COW_POLLER],
+      },
+    ],
+  });
+  const available = balance < allowance ? balance : allowance;
+  if (!funded && available < BigInt(order.sell_amount)) {
+    await DatabaseService.setOrderError(
+      order.id,
+      "InsufficientFunding",
+      "Your wallet's balance or approval no longer covers this swap",
+      null
+    );
   }
 }
 

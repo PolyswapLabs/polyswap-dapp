@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { erc20Abi, isAddress, type Address, type Hash, type Hex } from "viem";
+import { erc20Abi, isAddress, type Address } from "viem";
 import { usePublicClient } from "wagmi";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button, DetailSkeleton } from "@/components/primitives";
@@ -12,8 +12,8 @@ import { useMarket, useRawMarket } from "@/hooks/useMarketsData";
 import { useCreateOrder, describeSentence, type Slippage } from "@/hooks/useCreateOrder";
 import { useSwapEstimates } from "@/hooks/useSwapEstimates";
 import { useSafeAccount } from "@/hooks/safe/useSafeAccount";
-import { SafeSignModal } from "@/components/modals/SafeSignModal";
-import type { SafeCall } from "@/services/safe/types";
+import { TxSignModal, type TxSignModalProps } from "@/components/modals/TxSignModal";
+import { toTxCall, type TxCall } from "@/services/tx";
 import { apiService } from "@/services/api";
 import { MarketSummaryCard } from "./MarketSummaryCard";
 import { CreateForm } from "./CreateForm";
@@ -27,14 +27,6 @@ import { capturePostHogEvent } from "@/lib/posthog-client";
 
 interface Props {
   marketId: string;
-}
-
-function toSafeCall(tx: { to: Address; data: Hex; value: string }): SafeCall {
-  return {
-    to: tx.to,
-    data: tx.data,
-    value: tx.value ? BigInt(tx.value) : 0n,
-  };
 }
 
 function toWei(amount: string, decimals: number): string {
@@ -88,7 +80,7 @@ export function CreatePage({ marketId }: Props) {
   const { orderCreationDisabled, polymarketSentinelPostOnly } = useRuntimeConfig();
 
   const [signOpen, setSignOpen] = useState(false);
-  const [calls, setCalls] = useState<SafeCall[] | null>(null);
+  const [signing, setSigning] = useState<Pick<TxSignModalProps, "wallet" | "calls"> | null>(null);
   const [signingError, setSigningError] = useState<string | null>(null);
   const [isPreparingTx, setIsPreparingTx] = useState(false);
 
@@ -222,6 +214,23 @@ export function CreatePage({ marketId }: Props) {
         expiry: state.expiry,
       });
 
+      if (order.kind === "cowshed") {
+        // Regular wallet: the sell amount stays in the wallet; the order lives on
+        // its CoW Shed, which the setup tx deploys on first use.
+        const calls: TxCall[] = [
+          ...(order.approvalTx
+            ? [toTxCall(order.approvalTx, `Approve ${state.fromToken?.symbol ?? "the sell token"}`)]
+            : []),
+          toTxCall(
+            order.setupTx,
+            order.shedDeployed ? "Create the swap" : "Set up your CoW Shed and create the swap"
+          ),
+        ];
+        setSigning({ wallet: "eoa", calls });
+        setSignOpen(true);
+        return;
+      }
+
       const allowance = await publicClient.readContract({
         address: order.sellToken,
         abi: erc20Abi,
@@ -231,19 +240,19 @@ export function CreatePage({ marketId }: Props) {
 
       // If the vault relayer is already approved for at least the sell amount,
       // skip the approve step and submit only the createWithContext call.
-      const baseCalls: SafeCall[] =
+      const baseCalls: TxCall[] =
         allowance >= BigInt(order.sellAmount)
-          ? [toSafeCall(order.tx)]
-          : order.batchTx.map(toSafeCall);
+          ? [toTxCall(order.tx)]
+          : order.batchTx.map((tx) => toTxCall(tx));
 
       // Fresh Safes ship with the default CompatibilityFallbackHandler — CoW
       // needs ExtensibleFallbackHandler to read EIP-1271 sigs. The backend
       // returns this self-call only when the swap-out is required.
-      const callsList: SafeCall[] = order.fallbackSetupTx
-        ? [toSafeCall(order.fallbackSetupTx), ...baseCalls]
+      const calls: TxCall[] = order.fallbackSetupTx
+        ? [toTxCall(order.fallbackSetupTx), ...baseCalls]
         : baseCalls;
 
-      setCalls(callsList);
+      setSigning({ wallet: "safe", calls });
       setSignOpen(true);
     } catch (err) {
       setSigningError(err instanceof Error ? err.message : "Something went wrong.");
@@ -252,7 +261,7 @@ export function CreatePage({ marketId }: Props) {
     }
   };
 
-  const onConfirmed = (_onChainHash: Hash, _safeTxHash: Hash) => {
+  const onConfirmed = () => {
     // The draft row already exists; the listener flips it to live once the
     // ConditionalOrderCreated event is observed. Invalidate the orders query
     // so the next refetch picks the new row up.
@@ -385,11 +394,12 @@ export function CreatePage({ marketId }: Props) {
         </div>
       </div>
 
-      {calls && (
-        <SafeSignModal
+      {signing && (
+        <TxSignModal
           open={signOpen}
           onClose={() => setSignOpen(false)}
-          calls={calls}
+          wallet={signing.wallet}
+          calls={signing.calls}
           onConfirmed={onConfirmed}
           summary={modalSummary}
         />

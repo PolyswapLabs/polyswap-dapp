@@ -26,9 +26,15 @@ export interface ConditionalOrderCreatedEvent {
   logIndex?: number;
 }
 
+export type OrderOwnerType = "safe" | "cowshed";
+
 export interface PolyswapOrderRecord {
   orderHash: string;
   owner: string;
+  ownerType: OrderOwnerType;
+  account: string;
+  receiver: string;
+  pollerScheduleId?: string | null;
   handler: string;
   sellToken: string;
   buyToken: string;
@@ -50,7 +56,13 @@ export interface PolyswapOrderRecord {
 export interface DatabasePolyswapOrder {
   id: number;
   order_hash: string | null;
+  /** On-chain ComposableCoW owner: the Safe, or the EOA's CoW Shed. */
   owner: string;
+  owner_type: OrderOwnerType;
+  /** Wallet that signs actions for this order (the Safe, or the EOA). */
+  account: string;
+  receiver: string;
+  poller_schedule_id: string | null;
   handler: string;
   sell_token: string;
   buy_token: string;
@@ -93,6 +105,9 @@ export interface DatabasePolyswapOrder {
 export interface PublicPolyswapOrder {
   id: number;
   order_hash: string | null;
+  owner: string;
+  owner_type: OrderOwnerType;
+  poller_schedule_id: string | null;
   sell_token: string;
   buy_token: string;
   sell_amount: string;

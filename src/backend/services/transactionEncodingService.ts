@@ -1,4 +1,6 @@
+import { randomBytes } from "node:crypto";
 import {
+  bytesToHex,
   encodeAbiParameters,
   encodeFunctionData,
   getAddress,
@@ -17,8 +19,13 @@ export interface TransactionData {
 }
 
 // Canonical Polygon ComposableCoW deployment address
-const COMPOSABLE_COW_ADDRESS: Address = getAddress(
+export const COMPOSABLE_COW_ADDRESS: Address = getAddress(
   process.env.COMPOSABLE_COW ?? "0xfdaFc9d1902f4e0b84f65F49f244b32b31013b74"
+);
+
+// CoW Protocol GPv2VaultRelayer: the spender settlement pulls the order owner's sell tokens through.
+export const VAULT_RELAYER_ADDRESS: Address = getAddress(
+  process.env.VAULT_RELAYER ?? "0xC92E8bdf79f0507f65a392b0ab4667716BFE0110"
 );
 
 const VALUE_FACTORY_ADDRESS: Address = getAddress(
@@ -41,7 +48,7 @@ const SAFE_SET_FALLBACK_HANDLER_ABI = [
 
 const CHAIN_ID = parseInt(process.env.CHAIN_ID ?? "137");
 
-function getPolyswapHandlerAddress(negRisk: boolean): Address {
+export function getPolyswapHandlerAddress(negRisk: boolean): Address {
   const envName = negRisk ? "NEXT_PUBLIC_POLYSWAP_HANDLER_NEGRISK" : "NEXT_PUBLIC_POLYSWAP_HANDLER";
   const addr = process.env[envName];
   if (!addr) {
@@ -76,6 +83,11 @@ function toBigInt(value: string, field: string): bigint {
 }
 
 export class TransactionEncodingService {
+  /** Fresh random salt keeping otherwise-identical conditional orders (and poller schedules) distinct. */
+  static newSalt(): Hex {
+    return bytesToHex(randomBytes(32));
+  }
+
   static encodePolyswapOrderData(orderData: PolyswapOrderData): string {
     if (!orderData.sellToken || !orderData.buyToken || !orderData.polymarketOrderHash) {
       throw new Error(
@@ -126,14 +138,7 @@ export class TransactionEncodingService {
     orderData: PolyswapOrderData,
     options: { negRisk: boolean; salt?: string }
   ): ConditionalOrderParams {
-    const orderSalt =
-      options.salt ??
-      keccak256(
-        encodeAbiParameters(
-          [{ type: "string" }, { type: "uint256" }],
-          ["Polyswap", BigInt(Date.now())]
-        )
-      );
+    const orderSalt = options.salt ?? this.newSalt();
 
     const staticInput = this.encodePolyswapOrderData(orderData);
 

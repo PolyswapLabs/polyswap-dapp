@@ -1,13 +1,6 @@
 // src/services/safe/types.ts
 import type { Address, Hash, Hex } from "viem";
 
-/** A single call inside a batch (matches EIP-5792 `Call` shape). */
-export type SafeCall = {
-  to: Address;
-  data?: Hex;
-  value?: bigint;
-};
-
 /** Possible high-level statuses observable by the dApp. */
 export type SafeTxStatus =
   | { kind: "idle" }

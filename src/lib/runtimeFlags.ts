@@ -6,6 +6,11 @@ export function isOrderCreationDisabled(): boolean {
   return isEnabled(process.env.ORDER_CREATION_DISABLED);
 }
 
+/** Orders from regular wallets (EOAs) through their CoW Shed. Off unless enabled explicitly. */
+export function isEoaOrdersEnabled(): boolean {
+  return isEnabled(process.env.EOA_ORDERS_ENABLED);
+}
+
 export function isDappMaintenanceMode(): boolean {
   return isEnabled(process.env.DAPP_MAINTENANCE);
 }

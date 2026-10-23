@@ -13,7 +13,7 @@ PolySwap allows you to:
 - **⚡ Automatic Execution**: Orders execute automatically when market conditions resolve in your favor
 - **🔒 Trustless**: Built on CoW Swap's proven conditional order infrastructure
 - **💸 Gas Efficient**: Leverages batch auctions and off-chain order matching
-- **🔐 Safe Wallet Integration**: Secure multi-signature wallet support for institutional users
+- **🔐 Safe & Regular Wallets**: Safe multisigs and regular wallets (MetaMask, Rabby, WalletConnect…) are both supported
 
 ### Example Use Case
 
@@ -33,7 +33,7 @@ PolySwap consists of integrated frontend and backend components:
 - **Market Browser**: Search and explore Polymarket prediction markets
 - **Order Creation Flow**: Intuitive interface for setting up conditional swaps with Polymarket integration
 - **Order Management**: Track and manage your active conditional orders
-- **Safe Wallet Integration**: Gnosis Safe support with WalletConnect for secure transactions
+- **Wallet Support**: Safe (Safe app or WalletConnect) and regular EOA wallets (EIP-6963 browser wallets, WalletConnect)
 - **Real-time Updates**: Live order status and market data synchronization
 
 ### ⚙️ Backend (Node.js + TypeScript)
@@ -248,6 +248,7 @@ STARTING_BLOCK=76437998
 COMPOSABLE_COW=0xfdaFc9d1902f4e0b84f65F49f244b32b31013b74
 NEXT_PUBLIC_POLYSWAP_HANDLER=0x65a5B712F34d8219A4c70451353D2F6A80e6703c
 EXTENSIBLE_FALLBACK_HANDLER=0x2f55e8b20D0B9FEFA187AA7d00B6Cbe563605bF5
+EOA_ORDERS_ENABLED=false             # Accept orders from regular (EOA) wallets via CoW Shed
 ```
 
 ### Backend Services Configuration
@@ -362,14 +363,31 @@ end
 > **Note:** If the diagram does not display correctly, here is the diagram as a PNG:  
 > [polyswap_mermaid.png](./public/polyswap_mermaid.png)
 
-## 🔐 Safe Wallet Integration
+## 🔐 Wallets
 
-PolySwap is designed to work exclusively with Gnosis Safe wallets for enhanced security:
+The backend detects the connected wallet (`src/lib/accountKind.ts`) and builds the matching order.
 
-### Supported Connection Methods
+### Safe
 
-- **Safe Apps (TODO)**: Run PolySwap directly inside the Safe interface
-- **WalletConnect**: Connect external Safe wallets via WalletConnect protocol
+The Safe owns the conditional order and holds the sell tokens. CoW's ExtensibleFallbackHandler
+answers the order's EIP-1271 check. Connect by opening PolySwap in the Safe app, or via WalletConnect.
+
+### Regular wallets (EOA)
+
+Same design as CoW Swap's TWAP for EOAs (`src/lib/cowShed.ts`):
+
+- The order is owned by the wallet's **CoW Shed**, a deterministic proxy
+  (`COWShedFactory.proxyOf(wallet)`) that forwards the order's EIP-1271 check to ComposableCoW.
+  CoW's watch-tower handles it like any other conditional order.
+- The **sell tokens stay in the wallet**. The wallet approves the `ComposableCowPoller` once.
+  The order's appData carries a `pollFunds` pre-hook that pulls exactly the sell amount into
+  the shed at settlement.
+- One setup transaction registers the funding schedule, approves the VaultRelayer from the shed
+  and creates the order. On first use it goes through `factory.executeOwnHooks` (which deploys the
+  shed); afterwards it calls `shed.trustedExecuteHooks`.
+- Cancelling removes the order from the shed. If the poller had already pulled the funds, the
+  same transaction returns them to the wallet.
+- Bought tokens are sent straight to the wallet (`receiver`).
 
 ## 🧑‍💻 Authors
 

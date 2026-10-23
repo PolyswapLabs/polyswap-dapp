@@ -83,7 +83,7 @@ export async function getOrCreateSentinel(
   throw new Error("Could not prepare a shared Polymarket sentinel after concurrent retries");
 }
 
-/** Activate a prepared sentinel exactly once after confirmed Safe authorization. */
+/** Activate a prepared sentinel exactly once after the order authorization is confirmed on-chain. */
 export async function activateSentinel(
   sentinelId: number,
   authorizationTxHash: string

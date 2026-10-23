@@ -5,21 +5,57 @@ import type { Hash } from "viem";
 import { Button, Modal } from "@/components/primitives";
 import { Icon } from "@/components/icons";
 import { useSafeSignFlow } from "@/hooks/safe/useSafeSignFlow";
-import type { SafeCall } from "@/services/safe/types";
+import { useEoaTxFlow } from "@/hooks/eoa/useEoaTxFlow";
+import type { TxCall, TxFlow } from "@/services/tx";
 
-export type SafeSignModalProps = {
+type WalletKind = "safe" | "eoa";
+
+const COPY: Record<
+  WalletKind,
+  {
+    review: string;
+    signed: string;
+    openTx: string;
+    walletHeading: string;
+    walletBody: string;
+  }
+> = {
+  safe: {
+    review:
+      "This will send a single Safe transaction. You’ll be asked to confirm it in your connected signer.",
+    signed: "Now open Safe to approve the on-chain transaction.",
+    openTx: "Open Safe transaction",
+    walletHeading: "Open your Safe wallet",
+    walletBody: "Confirm the transaction in Safe{Wallet} or your connected signer.",
+  },
+  eoa: {
+    review: "You’ll be asked to confirm in your wallet.",
+    signed: "Now confirm the on-chain transaction in your wallet.",
+    openTx: "Continue",
+    walletHeading: "Confirm in your wallet",
+    walletBody: "Confirm the transaction in your wallet.",
+  },
+};
+
+export type TxSignModalProps = {
   open: boolean;
   onClose: () => void;
   /**
-   * The calls to bundle into one Safe transaction.
+   * `safe`: the calls are bundled into one Safe transaction (multisig-aware
+   * tracking). `eoa`: they are sent from the connected wallet, batched when it
+   * supports EIP-5792, otherwise one by one.
+   */
+  wallet: WalletKind;
+  /**
+   * The calls to send.
    *
    * Should remain stable (same intended batch) across retries — if the parent
    * rebuilds this array on every render, memoize it with useMemo. The "Try
    * again" affordance on terminal error states re-sends this same batch.
    */
-  calls: SafeCall[];
+  calls: TxCall[];
   /** Called once the transaction is confirmed on-chain. */
-  onConfirmed: (onChainHash: Hash, safeTxHash: Hash) => void;
+  onConfirmed: (onChainHash: Hash) => void;
   /** Optional human-readable summary shown on the review screen. */
   summary?: React.ReactNode;
   /**
@@ -38,23 +74,39 @@ export type SafeSignModalProps = {
   };
 };
 
-export function SafeSignModal({
+export function TxSignModal(props: TxSignModalProps) {
+  return props.wallet === "eoa" ? <EoaTxSignModal {...props} /> : <SafeTxSignModal {...props} />;
+}
+
+function SafeTxSignModal(props: TxSignModalProps) {
+  const flow = useSafeSignFlow();
+  return <TxSignModalView {...props} flow={flow} />;
+}
+
+function EoaTxSignModal(props: TxSignModalProps) {
+  const flow = useEoaTxFlow();
+  return <TxSignModalView {...props} flow={flow} />;
+}
+
+function TxSignModalView({
   open,
   onClose,
+  wallet,
   calls,
   onConfirmed,
   summary,
   prepare,
-}: SafeSignModalProps) {
-  const { state, send, reset } = useSafeSignFlow();
+  flow: { state, send, reset },
+}: TxSignModalProps & { flow: TxFlow }) {
+  const copy = COPY[wallet];
   // Local sub-phase tracking the optional pre-tx signing step. Kept separate
-  // from useSafeSignFlow's transaction state so it can wrap around it without
+  // from the flow's transaction state so it can wrap around it without
   // changing the on-chain tx machine.
   const [prePhase, setPrePhase] = useState<"idle" | "running" | "ready" | "error">("idle");
   const [prepareError, setPrepareError] = useState<string | null>(null);
   // React state is not a synchronous mutex: two clicks can observe the same
   // `prePhase` before the component renders again. Keep an imperative guard so
-  // neither the off-chain signature nor the Safe transaction can be requested
+  // neither the off-chain signature nor the transaction can be requested
   // twice.
   const actionInFlightRef = useRef(false);
 
@@ -68,7 +120,7 @@ export function SafeSignModal({
 
   useEffect(() => {
     if (state.phase === "success") {
-      onConfirmedRef.current(state.onChainHash, state.safeTxHash);
+      onConfirmedRef.current(state.onChainHash);
     }
   }, [state]);
 
@@ -104,7 +156,7 @@ export function SafeSignModal({
     setPrepareError(null);
     try {
       await prepare.run();
-      // Do not open a second wallet request while Safe is still dismissing the
+      // Do not open a second wallet request while the wallet is still dismissing the
       // message-signing request. A separate user action starts the transaction.
       setPrePhase("ready");
     } catch (e) {
@@ -145,10 +197,7 @@ export function SafeSignModal({
                 {summary}
               </div>
             )}
-            <p className="text-sm text-ink-2">
-              This will send a single Safe transaction. You&rsquo;ll be asked to confirm it in your
-              connected signer.
-            </p>
+            <p className="text-sm text-ink-2">{copy.review}</p>
             <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
               <Button variant="ghost" size="md" onClick={onClose}>
                 Cancel
@@ -166,16 +215,14 @@ export function SafeSignModal({
           <PendingScreen heading={prepare.heading} body={prepare.body} />
         )}
 
-        {/* prepared — wait for an explicit second action before opening Safe */}
+        {/* prepared — wait for an explicit second action before opening the wallet */}
         {state.phase === "idle" && prePhase === "ready" && (
           <div className="space-y-5">
             <div className="flex items-center gap-3">
               <DrawnCheck />
               <div role="status" aria-live="polite">
                 <p className="font-serif text-2xl">Message signed.</p>
-                <p className="text-sm text-ink-2">
-                  Now open Safe to approve the on-chain transaction.
-                </p>
+                <p className="text-sm text-ink-2">{copy.signed}</p>
               </div>
             </div>
             <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
@@ -183,7 +230,7 @@ export function SafeSignModal({
                 Cancel
               </Button>
               <Button variant="accent" size="md" onClick={() => void startTransaction()}>
-                Open Safe transaction
+                {copy.openTx}
                 <Icon.arrowRight size={14} aria-hidden />
               </Button>
             </div>
@@ -203,8 +250,8 @@ export function SafeSignModal({
         {/* wallet — waiting for signer */}
         {state.phase === "wallet" && (
           <PendingScreen
-            heading="Open your Safe wallet"
-            body="Confirm the transaction in Safe{Wallet} or your connected signer."
+            heading={`${copy.walletHeading}${state.step ? ` (${state.step.index}/${state.step.total})` : ""}`}
+            body={state.step?.label ?? copy.walletBody}
           />
         )}
 
@@ -224,8 +271,11 @@ export function SafeSignModal({
         {/* awaitingExecution — signed, waiting for on-chain inclusion */}
         {state.phase === "awaitingExecution" && (
           <PendingScreen
-            heading="Confirming on chain…"
-            body="Your signature is in. Waiting for the network to include the transaction."
+            heading={`Confirming on chain…${state.step ? ` (${state.step.index}/${state.step.total})` : ""}`}
+            body={
+              state.step?.label ??
+              "Your signature is in. Waiting for the network to include the transaction."
+            }
           />
         )}
 

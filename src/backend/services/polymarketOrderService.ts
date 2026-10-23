@@ -497,7 +497,7 @@ export class PolymarketOrderService {
   }
 
   /**
-   * Submit a previously prepared order after its matching Safe authorization
+   * Submit a previously prepared order after its matching order authorization
    * has been confirmed. Sentinel activation is post-only so a threshold that
    * already crosses the book is rejected instead of spending operator funds.
    */

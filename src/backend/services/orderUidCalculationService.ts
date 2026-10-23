@@ -158,7 +158,7 @@ export class OrderUidCalculationService {
     return {
       sellToken: dbOrder.sell_token,
       buyToken: dbOrder.buy_token,
-      receiver: dbOrder.owner, // In PolySwap, the receiver is typically the owner
+      receiver: dbOrder.receiver,
       sellAmount: dbOrder.sell_amount.toString(),
       minBuyAmount: dbOrder.min_buy_amount.toString(),
       t0: Math.floor(new Date(dbOrder.start_time).getTime() / 1000).toString(),

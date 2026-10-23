@@ -2,9 +2,9 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { useAccount } from "wagmi";
-import type { Hex } from "viem";
+import type { Address, Hex } from "viem";
 import { apiService } from "@/services/api";
-import type { PublicPolyswapOrder } from "@/backend/interfaces/PolyswapOrder";
+import type { OrderOwnerType, PublicPolyswapOrder } from "@/backend/interfaces/PolyswapOrder";
 import type { SwapStatus } from "@/types/design";
 import { useTokens, type Token } from "@/hooks/useTokens";
 
@@ -20,7 +20,17 @@ export interface OrderViewModel {
   buySymbol: string;
   sellLogoURI?: string;
   buyLogoURI?: string;
+  sellToken: Address;
   sellAmount: number;
+  /** Sell amount in token base units. */
+  sellAmountWei: bigint;
+  sellDecimals: number;
+  /** `safe`: the Safe owns the order. `cowshed`: the connected EOA's CoW Shed (`owner`) does. */
+  ownerType: OrderOwnerType;
+  /** On-chain ComposableCoW owner. */
+  owner: Address;
+  /** ComposableCowPoller schedule funding a CoW Shed order. */
+  pollerScheduleId: Hex | null;
   startTime: Date;
   endTime: Date;
   /** Synthetic spark — replaced by real history when available. */
@@ -122,7 +132,13 @@ export function toOrderView(o: PublicPolyswapOrder, tokenMap: Map<string, Token>
     buySymbol: buySym,
     sellLogoURI: sellMeta?.logoURI,
     buyLogoURI: buyMeta?.logoURI,
+    sellToken: o.sell_token as Address,
     sellAmount: Number(BigInt(o.sell_amount)) / 10 ** sellDecimals,
+    sellAmountWei: BigInt(o.sell_amount),
+    sellDecimals,
+    ownerType: o.owner_type,
+    owner: o.owner as Address,
+    pollerScheduleId: (o.poller_schedule_id as Hex | null) ?? null,
     startTime: new Date(o.start_time),
     endTime: new Date(o.end_time),
     spark: syntheticSpark(String(o.id)),

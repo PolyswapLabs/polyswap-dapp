@@ -5,9 +5,11 @@ import { encodeFunctionData, getAddress, type Address, type Hex } from "viem";
 import composableCowAbi from "@/abi/composableCoW.json";
 import { apiService } from "@/services/api";
 import { useSignAction } from "@/hooks/useSignAction";
-import type { SafeCall } from "@/services/safe/types";
+import type { OrderViewModel } from "@/hooks/useOrders";
+import { shedRemoveOrderCalls, shedTransaction } from "@/lib/cowShed";
+import type { TxCall } from "@/services/tx";
 
-const COMPOSABLE_COW: Address = getAddress(
+export const COMPOSABLE_COW: Address = getAddress(
   process.env.NEXT_PUBLIC_COMPOSABLE_COW ?? "0xfdaFc9d1902f4e0b84f65F49f244b32b31013b74"
 );
 
@@ -19,12 +21,18 @@ export interface UseRemoveOrder {
   deleteDraft: (orderId: number) => Promise<void>;
 
   /**
-   * Build the SafeCall list for `ComposableCoW.remove(orderHash)`. The caller
-   * passes this to <SafeSignModal calls={...} />. After the modal fires
-   * onConfirmed, the caller MUST invoke `notifyRemoval(orderId)` to finalise
-   * server-side state (Polymarket cancel + DB update).
+   * Build the calls removing a live order: `ComposableCoW.remove(orderHash)` from
+   * the Safe, or from the EOA's CoW Shed along with the return of `refund` sell
+   * tokens the poller already pulled into it. The caller passes these to
+   * <TxSignModal calls={...} />. After the modal fires onConfirmed, the caller
+   * MUST invoke `notifyRemoval(orderId)` to finalise server-side state.
    */
-  buildRemoveLiveCalls: (orderHash: Hex) => SafeCall[];
+  buildRemoveLiveCalls: (
+    order: Pick<OrderViewModel, "ownerType" | "sellToken">,
+    orderHash: Hex,
+    account: Address,
+    refund?: bigint
+  ) => TxCall[];
 
   /**
    * Server-side finalisation after the on-chain remove() has been confirmed.
@@ -78,14 +86,25 @@ export function useRemoveOrder(): UseRemoveOrder {
     [signAction]
   );
 
-  const buildRemoveLiveCalls = useCallback((orderHash: Hex): SafeCall[] => {
-    const data = encodeFunctionData({
-      abi: composableCowAbi,
-      functionName: "remove",
-      args: [orderHash],
-    });
-    return [{ to: COMPOSABLE_COW, data, value: 0n }];
-  }, []);
+  const buildRemoveLiveCalls = useCallback<UseRemoveOrder["buildRemoveLiveCalls"]>(
+    (order, orderHash, account, refund = 0n) => {
+      if (order.ownerType === "cowshed") {
+        const calls = shedRemoveOrderCalls(COMPOSABLE_COW, orderHash, {
+          token: order.sellToken,
+          to: account,
+          amount: refund,
+        });
+        return [{ ...shedTransaction(account, true, calls), value: 0n }];
+      }
+      const data = encodeFunctionData({
+        abi: composableCowAbi,
+        functionName: "remove",
+        args: [orderHash],
+      });
+      return [{ to: COMPOSABLE_COW, data, value: 0n }];
+    },
+    []
+  );
 
   return useMemo(
     () => ({ deleteDraft, buildRemoveLiveCalls, notifyRemoval, pending, error }),

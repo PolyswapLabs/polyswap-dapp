@@ -1,6 +1,7 @@
-import type { Address, Hex } from "viem";
+import type { Address } from "viem";
 import { type DatabaseMarket } from "../backend/interfaces/Database";
 import { type PublicPolyswapOrder } from "../backend/interfaces/PolyswapOrder";
+import type { ApiTxCall } from "./tx";
 
 // ---------------------------------------------------------------------------
 // PolySwap Order types (consolidated POST /polyswap/orders)
@@ -19,29 +20,44 @@ export interface CreatePolyswapOrderRequest {
   owner: Address;
 }
 
-export interface PolyswapTxCall {
-  to: Address;
-  data: Hex;
-  value: string;
+/** Safe wallets own their orders and sign one Safe transaction. */
+export interface SafeOrderTxs {
+  kind: "safe";
+  tx: ApiTxCall;
+  batchTx: ApiTxCall[];
+  /**
+   * Self-call that installs CoW's ExtensibleFallbackHandler on a fresh Safe.
+   * Null when the Safe already has the right handler (or detection failed).
+   * When present, prepend to whichever calls are submitted so the very first
+   * order leaves the Safe fully provisioned.
+   */
+  fallbackSetupTx: ApiTxCall | null;
+  vaultRelayer: Address;
 }
 
-export interface CreatePolyswapOrderResponse {
+/**
+ * Regular wallets (EOAs): the order is owned by the wallet's CoW Shed and the
+ * sell amount stays in the wallet until the ComposableCowPoller pulls it at
+ * settlement.
+ */
+export interface CowShedOrderTxs {
+  kind: "cowshed";
+  shed: Address;
+  shedDeployed: boolean;
+  poller: Address;
+  /** Wallet → poller allowance; null when the current allowance already covers the order. */
+  approvalTx: ApiTxCall | null;
+  /** Registers the funding schedule and creates the order through the shed. */
+  setupTx: ApiTxCall;
+}
+
+export type CreatePolyswapOrderResponse = {
   orderId: number;
   polymarketOrderHash: string;
   orderHash: string;
-  tx: PolyswapTxCall;
-  batchTx: PolyswapTxCall[];
-  /**
-   * Self-call that installs CoW's ExtensibleFallbackHandler on a fresh Safe.
-   * Null when the Safe already has the right handler (or when the owner is
-   * an EOA / detection failed). When present, prepend to whichever calls are
-   * submitted so the very first order leaves the Safe fully provisioned.
-   */
-  fallbackSetupTx: PolyswapTxCall | null;
   sellToken: Address;
   sellAmount: string;
-  vaultRelayer: Address;
-}
+} & (SafeOrderTxs | CowShedOrderTxs);
 
 interface ApiSuccessEnvelope<T> {
   success: true;
@@ -52,7 +68,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function isPolyswapTxCall(value: unknown): value is PolyswapTxCall {
+function isApiTxCall(value: unknown): value is ApiTxCall {
   return (
     isRecord(value) &&
     typeof value.to === "string" &&
@@ -68,16 +84,28 @@ function isCreateOrderSuccess(
   if (json.success !== true) return false;
   if (!isRecord(json.data)) return false;
   const d = json.data;
-  return (
+  const hasBase =
     typeof d.orderId === "number" &&
     typeof d.polymarketOrderHash === "string" &&
     typeof d.orderHash === "string" &&
-    isPolyswapTxCall(d.tx) &&
-    Array.isArray(d.batchTx) &&
-    d.batchTx.every(isPolyswapTxCall) &&
-    (d.fallbackSetupTx === null || isPolyswapTxCall(d.fallbackSetupTx)) &&
     typeof d.sellToken === "string" &&
-    typeof d.sellAmount === "string" &&
+    typeof d.sellAmount === "string";
+  if (!hasBase) return false;
+  if (d.kind === "cowshed") {
+    return (
+      typeof d.shed === "string" &&
+      typeof d.shedDeployed === "boolean" &&
+      typeof d.poller === "string" &&
+      (d.approvalTx === null || isApiTxCall(d.approvalTx)) &&
+      isApiTxCall(d.setupTx)
+    );
+  }
+  return (
+    d.kind === "safe" &&
+    isApiTxCall(d.tx) &&
+    Array.isArray(d.batchTx) &&
+    d.batchTx.every(isApiTxCall) &&
+    (d.fallbackSetupTx === null || isApiTxCall(d.fallbackSetupTx)) &&
     typeof d.vaultRelayer === "string"
   );
 }

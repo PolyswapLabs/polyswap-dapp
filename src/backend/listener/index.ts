@@ -3,7 +3,8 @@ dotenv.config();
 
 import { parseAbiItem, type Address, type Log } from "viem";
 import { testConnection } from "@/backend/db/database";
-import { getWebSocketClient } from "./blockchainProvider";
+import { getPublicClient, getWebSocketClient } from "./blockchainProvider";
+import { verifyCowShedDeployment } from "@/lib/cowShed";
 import { handleConditionalOrderCreated } from "./handlers/conditionalOrderCreated";
 import { handleTrade } from "./handlers/trade";
 import { handleOrderInvalidated } from "./handlers/orderInvalidated";
@@ -97,6 +98,8 @@ interface Subscriptions {
 }
 
 async function startListener(options: { allowTrading: boolean }): Promise<Subscriptions> {
+  await verifyCowShedDeployment(getPublicClient());
+  log.info("CoW Shed / ComposableCowPoller deployment verified");
   await catchupHistoricalEvents(options);
   await backfillOrderUids();
 

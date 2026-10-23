@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { bytesToHex, keccak256, toBytes, type Hex } from "viem";
 import { createLogger } from "../logger";
+import type { CowHook } from "@/lib/cowShed";
 
 const log = createLogger("cow-app-data");
 
@@ -16,7 +17,7 @@ export interface CowAppDataDocument {
   version: string;
   appCode: string;
   environment: string;
-  metadata: Record<string, never>;
+  metadata: { hooks?: { pre: CowHook[] } };
   polyswap: {
     version: string;
     nonce: Hex;
@@ -36,6 +37,8 @@ export interface CowAppDataOptions {
   environment?: string;
   nonce?: Hex;
   timeoutMs?: number;
+  /** Pre-hooks solvers must execute before settling the order. */
+  preHooks?: CowHook[];
 }
 
 function isBytes32(value: string): value is Hex {
@@ -125,7 +128,7 @@ export class CowAppDataService {
       version: APP_DATA_VERSION,
       appCode: options.appCode?.trim() || DEFAULT_APP_CODE,
       environment: options.environment?.trim() || configuredEnvironment(),
-      metadata: {},
+      metadata: options.preHooks?.length ? { hooks: { pre: options.preHooks } } : {},
       polyswap: {
         version: POLYSWAP_METADATA_VERSION,
         nonce,

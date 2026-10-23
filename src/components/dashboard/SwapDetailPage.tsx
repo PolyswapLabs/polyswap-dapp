@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useAccount } from "wagmi";
 import { useQueryClient } from "@tanstack/react-query";
+import { formatUnits } from "viem";
 import {
   Button,
   DetailSkeleton,
@@ -21,8 +22,9 @@ import { useOrder } from "@/hooks/useOrders";
 import { useMarket, useMarketPriceHistory } from "@/hooks/useMarketsData";
 import { useRemoveOrder } from "@/hooks/useRemoveOrder";
 import { useSignAction, type SignedAction } from "@/hooks/useSignAction";
-import { SafeSignModal } from "@/components/modals/SafeSignModal";
-import type { SafeCall } from "@/services/safe/types";
+import { useCowShedOrderFunds } from "@/hooks/useCowShedOrderFunds";
+import { TxSignModal } from "@/components/modals/TxSignModal";
+import type { TxCall } from "@/services/tx";
 import { Timeline } from "./Timeline";
 
 interface Props {
@@ -46,7 +48,11 @@ export function SwapDetailPage({ orderId }: Props) {
   const { deleteDraft, buildRemoveLiveCalls, pending, error } = useRemoveOrder();
   const { signAction } = useSignAction();
   const [signOpen, setSignOpen] = useState(false);
-  const [calls, setCalls] = useState<SafeCall[] | null>(null);
+  // `withdraw` returns funds stranded in a CoW Shed for an order that never settled.
+  const [signing, setSigning] = useState<{ action: "cancel" | "withdraw"; calls: TxCall[] } | null>(
+    null
+  );
+  const shedFunds = useCowShedOrderFunds(order);
   const [localError, setLocalError] = useState<string | null>(null);
   // Pre-tx signed `notify_remove` payload, captured during the modal's
   // `prepare` step and replayed in `onConfirmed` after the on-chain remove
@@ -70,39 +76,61 @@ export function SwapDetailPage({ orderId }: Props) {
       return;
     }
     if (order.phase === "live") {
-      if (!order.orderHash) {
+      if (!order.orderHash || !address) {
         setLocalError("Order hash not yet available — please retry in a moment.");
         return;
       }
-      setCalls(buildRemoveLiveCalls(order.orderHash));
+      setSigning({
+        action: "cancel",
+        calls: buildRemoveLiveCalls(order, order.orderHash, address, await currentRefund()),
+      });
       setSignOpen(true);
     }
   };
 
+  // Re-read right before building the removal: the poller may have just pulled funds.
+  const currentRefund = async () =>
+    order?.ownerType === "cowshed" ? ((await shedFunds.refetch()).data?.refund ?? 0n) : 0n;
+
+  const handleWithdrawClick = async () => {
+    if (!order?.orderHash || !address) return;
+    setSigning({
+      action: "withdraw",
+      calls: buildRemoveLiveCalls(order, order.orderHash, address, await currentRefund()),
+    });
+    setSignOpen(true);
+  };
+
+  const closeSigning = () => {
+    setSignOpen(false);
+    setSigning(null);
+    pendingNotifySigRef.current = null;
+  };
+
   const onConfirmed = async () => {
     if (!order) return;
+    if (signing?.action === "withdraw") {
+      closeSigning();
+      void shedFunds.refetch();
+      return;
+    }
     const numericId = order.numericId;
     const signed = pendingNotifySigRef.current;
     if (!signed) {
       // Shouldn't happen: prepare must run before send. Surface defensively.
       setLocalError("Missing confirmation signature — please retry the cancel.");
-      setSignOpen(false);
-      setCalls(null);
+      closeSigning();
       return;
     }
     try {
       await apiService.notifyRemoveOrder(numericId, signed.signature, signed.timestamp);
     } catch (e) {
       setLocalError(e instanceof Error ? e.message : "Failed to finalise cancel");
-      setSignOpen(false);
-      setCalls(null);
-      pendingNotifySigRef.current = null;
+      closeSigning();
       return;
     }
-    pendingNotifySigRef.current = null;
     queryClient.invalidateQueries({ queryKey: ["orders", address] });
-    setSignOpen(false);
-    setCalls(null);
+    closeSigning();
     router.push("/dashboard");
   };
 
@@ -116,6 +144,11 @@ export function SwapDetailPage({ orderId }: Props) {
     () => (order ? <>Cancel &ldquo;{order.nickname}&rdquo;</> : null),
     [order]
   );
+
+  const refundLabel = order
+    ? `${fmtNum(Number(formatUnits(shedFunds.refund, order.sellDecimals)), 2)} ${order.sellSymbol}`
+    : "";
+  const withdrawSummary = <>Withdraw {refundLabel} back to your wallet</>;
 
   if (!walletConnected) {
     return (
@@ -220,6 +253,12 @@ export function SwapDetailPage({ orderId }: Props) {
             {order.phase === "errored" && order.lastErrorReason && (
               <p className="mt-2 border border-no bg-no/10 px-3 py-2 text-xs text-no">
                 Errored: {order.lastErrorReason}
+              </p>
+            )}
+            {order.phase === "live" && shedFunds.fundingShortfall && (
+              <p className="mt-2 border border-no bg-no/10 px-3 py-2 text-xs text-no">
+                Your wallet&apos;s {order.sellSymbol} balance or approval no longer covers this
+                swap. Top it up before the trigger fires, or the swap can&apos;t settle.
               </p>
             )}
             {order.phase === "live" && order.lastErrorReason && (
@@ -366,6 +405,23 @@ export function SwapDetailPage({ orderId }: Props) {
               </dl>
             </section>
 
+            {!cancellable && shedFunds.refund > 0n && (
+              <section aria-label="Funds to withdraw" className="border border-ink bg-paper p-5">
+                <p className="eyebrow mb-3">Funds to withdraw</p>
+                <p className="text-sm text-ink-2">
+                  {refundLabel} were moved to your CoW Shed for this swap, which didn&apos;t settle.
+                </p>
+                <Button
+                  variant="ink"
+                  size="md"
+                  className="mt-3"
+                  onClick={() => void handleWithdrawClick()}
+                >
+                  Withdraw {refundLabel}
+                </Button>
+              </section>
+            )}
+
             {market && (
               <section aria-label="Market" className="border border-ink bg-paper p-5">
                 <p className="eyebrow mb-3">Market</p>
@@ -404,7 +460,7 @@ export function SwapDetailPage({ orderId }: Props) {
                 </a>
               ) : address ? (
                 <a
-                  href={`https://explorer.cow.fi/pol/address/${address}`}
+                  href={`https://explorer.cow.fi/pol/address/${order.ownerType === "cowshed" ? order.owner : address}`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="group inline-flex items-center gap-2 text-sm hover:underline"
@@ -433,22 +489,23 @@ export function SwapDetailPage({ orderId }: Props) {
         </aside>
       </div>
 
-      {calls && (
-        <SafeSignModal
+      {signing && (
+        <TxSignModal
           open={signOpen}
-          onClose={() => {
-            setSignOpen(false);
-            setCalls(null);
-            pendingNotifySigRef.current = null;
-          }}
-          calls={calls}
+          onClose={closeSigning}
+          wallet={order.ownerType === "cowshed" ? "eoa" : "safe"}
+          calls={signing.calls}
           onConfirmed={() => void onConfirmed()}
-          summary={cancelSummary}
-          prepare={{
-            run: prepareCancel,
-            heading: "Confirm cancel in your wallet",
-            body: "Sign the off-chain message authorising this cancel. Then return here to open the on-chain remove transaction.",
-          }}
+          summary={signing.action === "cancel" ? cancelSummary : withdrawSummary}
+          prepare={
+            signing.action === "cancel"
+              ? {
+                  run: prepareCancel,
+                  heading: "Confirm cancel in your wallet",
+                  body: "Sign the off-chain message authorising this cancel. Then return here to open the on-chain remove transaction.",
+                }
+              : undefined
+          }
         />
       )}
     </div>

@@ -8,6 +8,9 @@ export function toPublicPolyswapOrder(order: DatabasePolyswapOrder): PublicPolys
   return {
     id: order.id,
     order_hash: order.order_hash,
+    owner: order.owner,
+    owner_type: order.owner_type,
+    poller_schedule_id: order.poller_schedule_id,
     sell_token: order.sell_token,
     buy_token: order.buy_token,
     sell_amount: order.sell_amount,

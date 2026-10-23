@@ -6,7 +6,8 @@ import type { Hash } from "viem";
 import { useSafeAccount } from "./useSafeAccount";
 import { useSafeTransaction } from "./useSafeTransaction";
 import { encodeMultiSend } from "@/services/safe/multiSendEncoder";
-import type { SafeCall } from "@/services/safe/types";
+import type { TxCall } from "@/services/tx";
+import { isUserRejection } from "@/lib/errorMessage";
 
 const STORAGE_KEY_PREFIX = "polyswap.pendingSafeTx";
 
@@ -46,7 +47,7 @@ export function useSafeSignFlow() {
   const { sendTransactionAsync } = useSendTransaction();
 
   const send = useCallback(
-    async (calls: SafeCall[]) => {
+    async (calls: TxCall[]) => {
       if (sendingRef.current) return;
       sendingRef.current = true;
       try {
@@ -90,11 +91,10 @@ export function useSafeSignFlow() {
         }
         dispatch({ phase: "proposed", safeTxHash });
       } catch (e) {
-        const err = e as Error & { code?: unknown };
-        if (err.code === 4001 || (err as { code?: unknown }).code === "ACTION_REJECTED") {
+        if (isUserRejection(e)) {
           dispatch({ phase: "rejected", message: "You rejected the request in Safe" });
         } else {
-          dispatch({ phase: "error", message: (err as Error).message ?? "Unknown error" });
+          dispatch({ phase: "error", message: (e as Error).message ?? "Unknown error" });
         }
       } finally {
         sendingRef.current = false;
