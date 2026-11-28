@@ -1,11 +1,11 @@
 import { zeroHash, type Address, type Hex } from "viem";
-import type { PolyswapOrderRow } from "@/backend/interfaces/PolyswapOrder";
+import type { ConditionalOrderParams, PolyswapOrderRow } from "@/backend/interfaces/PolyswapOrder";
 import { syncCowOrderStatus } from "@/backend/listener/orderHealth/cowOrderbookSync";
 import { flagCowShedFundingShortfall } from "@/backend/listener/orderHealth/cowShedFunding";
 import { expireIfNeeded } from "@/backend/listener/orderHealth/expiry";
 import { extractRevertData, recordRevert } from "@/backend/listener/orderHealth/revertClassifier";
 import { createLogger } from "@/backend/logger";
-import { assertOrderTradeable } from "@/backend/rpc/composableCow";
+import { readOrdersTradeability, type TradeabilityResult } from "@/backend/rpc/composableCow";
 import { orderRepository } from "@/backend/db/orderRepository";
 import { sentinelRepository } from "@/backend/db/sentinelRepository";
 import { activateSentinel } from "@/backend/services/polymarketSentinelService";
@@ -60,31 +60,74 @@ async function markFillable(order: PolyswapOrderRow): Promise<void> {
   }
 }
 
-export async function checkTradeability(order: PolyswapOrderRow): Promise<void> {
+/** Runs the off-chain steps before the tradeability read; null when the order is done for this pass. */
+async function prepareTradeabilityCheck(
+  order: PolyswapOrderRow
+): Promise<ConditionalOrderParams | null> {
   // Without these the conditional-order params can't be reconstructed.
-  if (!order.handler || !order.salt) return;
+  if (!order.handler || !order.salt) return null;
 
-  if (await expireIfNeeded(order)) return;
-  if (!(await retrySentinelActivation(order))) return;
+  if (await expireIfNeeded(order)) return null;
+  if (!(await retrySentinelActivation(order))) return null;
 
-  const params = {
+  return {
     handler: order.handler as Address,
     salt: order.salt as Hex,
     staticInput: reconstructStaticInput(order),
   };
+}
 
-  try {
-    await assertOrderTradeable(order.owner as Address, params);
-  } catch (err) {
-    const data = extractRevertData(err);
-    if (data) await recordRevert(order, data);
-    else log.error(`unrecognised error for order ${order.id}`, err);
+/** Records one order's result from the batched `getTradeableOrderWithSignature` read. */
+export async function applyTradeability(
+  order: PolyswapOrderRow,
+  result: TradeabilityResult
+): Promise<void> {
+  if (result.status === "failure") {
+    const data = extractRevertData(result.error);
+    // Empty revert data can come from a batched sibling starving the call of gas, so it never
+    // gets classified: the order is read again on the next pass.
+    if (data && data !== "0x") await recordRevert(order, data);
+    else log.error(`unrecognised error for order ${order.id}`, result.error);
     return;
   }
   await markFillable(order);
   await flagCowShedFundingShortfall(order).catch((err: unknown) =>
     log.warn(`order ${order.id}: funding check failed`, err)
   );
+}
+
+/** Prepares every order, isolating failures; returns the orders whose tradeability must be read. */
+async function prepareChecks(live: PolyswapOrderRow[]) {
+  const prepared = new Map<number, ConditionalOrderParams | null>();
+  for (const order of live) {
+    try {
+      prepared.set(order.id, await prepareTradeabilityCheck(order));
+    } catch (err) {
+      log.error(`order ${order.id} crashed`, err);
+    }
+  }
+  return prepared;
+}
+
+/** One batched read for every prepared order; a failed read leaves those orders unresolved. */
+async function readTradeability(
+  live: PolyswapOrderRow[],
+  prepared: Map<number, ConditionalOrderParams | null>
+): Promise<Map<number, TradeabilityResult>> {
+  const checks = live.flatMap((order) => {
+    const params = prepared.get(order.id);
+    return params ? [{ order, params }] : [];
+  });
+  if (checks.length === 0) return new Map();
+  try {
+    const results = await readOrdersTradeability(
+      checks.map(({ order, params }) => ({ owner: order.owner as Address, params }))
+    );
+    return new Map(checks.map(({ order }, i) => [order.id, results[i] as TradeabilityResult]));
+  } catch (err) {
+    log.error(`tradeability read failed for ${checks.length} order(s)`, err);
+    return new Map();
+  }
 }
 
 async function runOrderHealthCheck(): Promise<void> {
@@ -94,9 +137,14 @@ async function runOrderHealthCheck(): Promise<void> {
     return;
   }
   log.debug(`checking ${live.length} live order(s)`);
+  const prepared = await prepareChecks(live);
+  const results = await readTradeability(live, prepared);
   for (const order of live) {
+    // An order whose preparation crashed is skipped for this pass, as before.
+    if (!prepared.has(order.id)) continue;
     try {
-      await checkTradeability(order);
+      const result = results.get(order.id);
+      if (result) await applyTradeability(order, result);
       await syncCowOrderStatus(order);
     } catch (err) {
       log.error(`order ${order.id} crashed`, err);

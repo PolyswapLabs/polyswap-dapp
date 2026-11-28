@@ -10,8 +10,7 @@ process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN = "token";
 process.env.NEXT_PUBLIC_POSTHOG_HOST = "http://127.0.0.1:1";
 
 const { orderRepository } = await import("../../src/backend/db/orderRepository");
-const { getPublicClient } = await import("../../src/backend/rpc/clients");
-const { checkTradeability } = await import("../../src/backend/listener/cron/orderHealthCheck");
+const { applyTradeability } = await import("../../src/backend/listener/cron/orderHealthCheck");
 const { backfillOrderUids } = await import("../../src/backend/listener/startup/backfillOrderUids");
 const { gammaApi } = await import("../../src/backend/polymarket/gamma");
 const { getPostHogClient } = await import("../../src/server/posthog");
@@ -43,12 +42,11 @@ const liveOrder = {
 } as unknown as PolyswapOrderRow;
 
 test("a database failure after a tradeable read is not reported as an unrecognised revert", async (t) => {
-  t.mock.method(getPublicClient(), "readContract", (async () => []) as never);
   t.mock.method(orderRepository, "clearOrderError", async () => {
     throw new Error("db down");
   });
 
-  await assert.rejects(checkTradeability(liveOrder), /db down/);
+  await assert.rejects(applyTradeability(liveOrder, { status: "success" }), /db down/);
 });
 
 for (const handler of [null, ""]) {
