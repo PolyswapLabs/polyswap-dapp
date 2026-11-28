@@ -125,6 +125,11 @@ export function Footer() {
                   API docs
                 </Link>
               </li>
+              <li>
+                <Link href="/terms" className="hover:underline">
+                  Terms of use
+                </Link>
+              </li>
             </ul>
           </div>
         </div>
