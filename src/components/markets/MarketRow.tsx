@@ -1,10 +1,15 @@
 "use client";
 
-import { TransitionLink } from "@/components/layout";
+import { useRef } from "react";
+import { useInView } from "motion/react";
+import { Tape } from "@/components/charts/Tape";
+import { marketTitleTransitionName } from "@/utils/links";
+import { TransitionLink } from "@/components/layout/TransitionLink";
 import { CategoryIcon, Icon } from "@/components/icons";
-import { fmtUSD, fmtDate } from "@/lib/format";
-import type { MarketViewModel } from "@/types/design";
-import { capturePostHogEvent } from "@/lib/posthog-client";
+import { useMarketPriceHistory } from "@/hooks/markets/useMarkets";
+import { formatUsd, formatDate } from "@/utils/format";
+import type { MarketViewModel } from "@/types/viewModels";
+import { capturePostHogEvent } from "@/client/analytics";
 
 interface Props {
   market: MarketViewModel;
@@ -17,20 +22,36 @@ interface Props {
   source: "browse" | "search";
 }
 
-function OddsMeter({ probability }: { probability: number }) {
-  const percentage = Math.max(0, Math.min(100, probability * 100));
+/**
+ * Fetches price history only once the chart enters the viewport. The layout
+ * hidden by CSS never intersects, so it doesn't fetch. Fixed height keeps the
+ * row from shifting when the chart appears.
+ */
+function MarketSparkline({
+  tokenId,
+  width,
+  height,
+  className,
+}: {
+  tokenId: string | null;
+  width: number;
+  height: number;
+  className?: string;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const inView = useInView(ref, { once: true });
+  const { data: history = [] } = useMarketPriceHistory(inView ? tokenId : null, 60);
+
   return (
-    <div
-      className="relative h-px w-full bg-rule before:absolute before:-top-[3px] before:left-0 before:h-[7px] before:w-px before:bg-ink-3 after:absolute after:-top-[3px] after:right-0 after:h-[7px] after:w-px after:bg-ink-3"
-      aria-hidden
-    >
-      <span
-        className="absolute -top-px left-0 h-[3px] bg-yes transition-[width] duration-300 ease-out"
-        style={{ width: `${percentage}%` }}
-      />
-      <span
-        className="absolute top-1/2 size-2 -translate-x-1/2 -translate-y-1/2 bg-yes"
-        style={{ left: `${percentage}%` }}
+    <div ref={ref} style={{ height }}>
+      <Tape
+        data={history.map((h) => h.p)}
+        showThreshold={false}
+        side="YES"
+        width={width}
+        height={height}
+        className={className}
+        animate
       />
     </div>
   );
@@ -46,9 +67,9 @@ export function MarketRow({ market, displayCategory, source }: Props) {
   const yesValue = market.yesProbability * 100;
   const yesPct = yesValue % 1 === 0 ? yesValue.toFixed(0) : yesValue.toFixed(1);
   const category = displayCategory ?? market.category;
-  const titleVTName = `market-title-${market.id}`;
+  const titleVTName = marketTitleTransitionName(market.id);
   const volume = market.volume24h ?? market.volumeTotal;
-  const volumeLabel = market.volume24h === null ? "total vol" : "24h vol";
+  const volumeLabel = market.volume24h === null ? "Total vol" : "24h vol";
 
   return (
     <TransitionLink
@@ -60,7 +81,7 @@ export function MarketRow({ market, displayCategory, source }: Props) {
           source,
         })
       }
-      className="group relative block border-b border-rule-soft bg-paper hover:bg-paper-2 before:absolute before:left-0 before:top-0 before:h-full before:w-0 before:bg-accent before:transition-[width] before:duration-200 before:ease-out before:content-[''] hover:before:w-1"
+      className="group relative block border-b border-rule-soft bg-paper before:absolute before:top-0 before:left-0 before:h-full before:w-0 before:bg-accent before:transition-[width] before:duration-200 before:ease-out before:content-[''] hover:bg-paper-2 hover:before:w-1"
       data-testid="market-row"
     >
       {/* Desktop layout */}
@@ -76,7 +97,7 @@ export function MarketRow({ market, displayCategory, source }: Props) {
             {market.question}
           </p>
           <p className="mt-1 text-xs text-ink-3">
-            {category} · ends {fmtDate(market.endsAt)}
+            {category} · ends {formatDate(market.endsAt)}
           </p>
         </div>
         <div className="text-right">
@@ -84,11 +105,11 @@ export function MarketRow({ market, displayCategory, source }: Props) {
           <p className="mt-0.5 text-[11px] text-ink-3">YES</p>
         </div>
         <div className="overflow-hidden">
-          <OddsMeter probability={market.yesProbability} />
+          <MarketSparkline tokenId={market.yesTokenId} width={160} height={42} />
         </div>
         <p className="text-right text-sm">
-          <span className="text-[11px] uppercase tracking-wide text-ink-3">{volumeLabel} </span>
-          <span className="num">{fmtUSD(volume, { compact: true })}</span>
+          <span className="text-xs text-ink-3">{volumeLabel} </span>
+          <span className="num">{formatUsd(volume, { compact: true })}</span>
         </p>
         <span
           aria-hidden
@@ -106,8 +127,8 @@ export function MarketRow({ market, displayCategory, source }: Props) {
             {category}
           </span>
           <span className="text-xs text-ink-3">
-            <span className="uppercase tracking-wide">{volumeLabel} </span>
-            <span className="num">{fmtUSD(volume, { compact: true })}</span>
+            <span>{volumeLabel} </span>
+            <span className="num">{formatUsd(volume, { compact: true })}</span>
           </span>
         </div>
         <p
@@ -121,11 +142,16 @@ export function MarketRow({ market, displayCategory, source }: Props) {
             <p className="num text-2xl font-semibold text-yes">{yesPct}%</p>
             <p className="text-[11px] text-ink-3">YES odds</p>
           </div>
-          <div className="min-w-0 flex-1 px-1">
-            <OddsMeter probability={market.yesProbability} />
+          <div className="min-w-0 flex-1 overflow-hidden">
+            <MarketSparkline
+              tokenId={market.yesTokenId}
+              width={220}
+              height={48}
+              className="w-full"
+            />
           </div>
         </div>
-        <p className="text-xs text-ink-3">Ends {fmtDate(market.endsAt)}</p>
+        <p className="text-xs text-ink-3">Ends {formatDate(market.endsAt)}</p>
       </div>
     </TransitionLink>
   );

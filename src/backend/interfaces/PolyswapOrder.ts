@@ -1,3 +1,5 @@
+import type { ProtocolVersion } from "@/shared/polymarket/protocol";
+
 export interface PolyswapOrderData {
   sellToken: string; // hex address
   buyToken: string; // hex address
@@ -16,17 +18,6 @@ export interface ConditionalOrderParams {
   salt: string; // bytes32
   staticInput: string; // bytes (ABI-encoded)
 }
-
-export interface ConditionalOrderCreatedEvent {
-  owner: string;
-  params: ConditionalOrderParams;
-  orderHash?: string; // calculated hash
-  blockNumber?: number;
-  transactionHash?: string;
-  logIndex?: number;
-}
-
-export type OrderOwnerType = "safe" | "cowshed";
 
 export interface PolyswapOrderRecord {
   orderHash: string;
@@ -53,7 +44,7 @@ export interface PolyswapOrderRecord {
 }
 
 // Database interface for the polyswap_orders table
-export interface DatabasePolyswapOrder {
+export interface PolyswapOrderRow {
   id: number;
   order_hash: string | null;
   /** On-chain ComposableCoW owner: the Safe, or the EOA's CoW Shed. */
@@ -86,7 +77,7 @@ export interface DatabasePolyswapOrder {
   sentinel_id: number | null;
   last_error_name: string | null;
   last_error_reason: string | null;
-  last_error_retry_at: string | null; // BIGINT — pg returns string
+  last_error_retry_at: string | null; // BIGINT, serialized as a string
   last_checked_at: Date | null;
   cow_order_status: "presignaturePending" | "open" | "fulfilled" | "cancelled" | "expired" | null;
   filled_at: Date | null;
@@ -116,7 +107,7 @@ export interface PublicPolyswapOrder {
   market_id: string | null;
   outcome_selected: string | null;
   bet_percentage: number | null;
-  status: DatabasePolyswapOrder["status"];
+  status: PolyswapOrderRow["status"];
   order_uid: string | null;
   last_error_reason: string | null;
   last_error_retry_at: string | null;
@@ -134,13 +125,16 @@ export type PolymarketSentinelStatus =
   | "canceled"
   | "failed";
 
-export interface DatabasePolymarketSentinel {
+export interface PolymarketSentinelRow {
   id: number;
   market_id: string;
   token_id: string;
   outcome_selected: string;
   price_cents: number;
   neg_risk: boolean;
+  protocol_version: ProtocolVersion;
+  exchange_address: string | null;
+  signed_order_format: string;
   post_only: boolean;
   epoch: number;
   polymarket_order_hash: string;
@@ -156,25 +150,12 @@ export interface DatabasePolymarketSentinel {
   updated_at: Date;
 }
 
-// Interface for sold positions tracking
-export interface SoldPosition {
-  id: number;
-  asset_id: string; // Polymarket token ID
-  condition_id: string;
-  size: number;
-  sell_price: number;
-  current_price: number;
-  order_id: string;
-  market_title: string;
-  outcome: string;
-  sold_at: Date;
-}
-
 // Input interface for recording a sold position
 export interface SoldPositionInput {
   assetId: string;
+  protocolVersion: ProtocolVersion;
   conditionId: string;
-  size: number;
+  size: number | string;
   sellPrice: number;
   currentPrice: number;
   orderId: string;

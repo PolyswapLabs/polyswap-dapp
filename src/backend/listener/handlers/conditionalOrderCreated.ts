@@ -1,79 +1,30 @@
-import { randomUUID } from "node:crypto";
-import Sentry from "@sentry/nextjs";
-import { decodeEventLog, type Log, type Hex, type Address } from "viem";
+import { decodeEventLog, type Address, type Hex, type Log, type PublicClient } from "viem";
 import composableCowAbi from "@/abi/composableCoW.json";
-import { DatabaseService } from "@/backend/services/databaseService";
-import { OrderUidCalculationService } from "@/backend/services/orderUidCalculationService";
-import { getPublicClient } from "../blockchainProvider";
-import { calculateOrderHash, decodeStaticInput } from "../eventDecoder";
-import type { ConditionalOrderParams } from "@/backend/interfaces/PolyswapOrder";
+import { reportSkippedOrder } from "@/backend/errorReporting";
+import type { ConditionalOrderParams, PolyswapOrderData } from "@/backend/interfaces/PolyswapOrder";
+import { type EventHandlingOptions, isMinedLog, type MinedLog } from "@/backend/listener/events";
 import { createLogger } from "@/backend/logger";
+import { getAcceptedPolyswapHandlers } from "@/backend/polymarket/config";
+import { getPublicClient } from "@/backend/rpc/clients";
+import { orderRepository } from "@/backend/db/orderRepository";
+import { storeOrderUid } from "@/backend/services/orderUidCalculationService";
 import { activateSentinel } from "@/backend/services/polymarketSentinelService";
-import { cowShedAddress, pollerScheduleId } from "@/lib/cowShed";
+import { calculateOrderHash, decodeStaticInput } from "@/backend/utils/conditionalOrderCodec";
+import { readPositiveInt } from "@/backend/utils/env";
 
 const log = createLogger("conditional-order");
-
-function toReportableError(error: unknown): Error {
-  if (!(error instanceof Error)) return new Error(String(error).slice(0, 1_000));
-
-  const shortMessage = (error as Error & { shortMessage?: unknown }).shortMessage;
-  const message =
-    typeof shortMessage === "string"
-      ? shortMessage
-      : (error.message.split("\n", 1)[0] ?? error.name);
-  const reportable = new Error(message.slice(0, 1_000));
-  reportable.name = error.name;
-
-  // Viem decoding errors embed the complete invalid calldata in their message.
-  // Keep useful stack frames without forwarding an attacker-controlled blob.
-  const frames = error.stack?.split("\n").filter((line) => line.trimStart().startsWith("at "));
-  if (frames?.length) {
-    reportable.stack = `${reportable.name}: ${reportable.message}\n${frames.join("\n")}`;
-  }
-
-  return reportable;
-}
-
-function reportSkippedOrder(error: unknown, eventLog: Log): void {
-  const errorId = randomUUID();
-  const normalizedError = toReportableError(error);
-  const eventContext = {
-    errorId,
-    errorType: normalizedError.name,
-    transactionHash: eventLog.transactionHash ?? "unknown",
-    blockNumber: eventLog.blockNumber?.toString() ?? "unknown",
-    logIndex: eventLog.logIndex?.toString() ?? "unknown",
-  };
-
-  let sentryEventId: string | undefined;
-  try {
-    Sentry.withScope((scope) => {
-      scope.setLevel("error");
-      scope.setTag("error_id", errorId);
-      scope.setTag("listener", "conditional-order");
-      scope.setContext("conditional_order_event", eventContext);
-      sentryEventId = Sentry.captureException(normalizedError);
-    });
-  } catch (sentryError) {
-    log.error("Sentry capture failed", { errorId }, sentryError);
-  }
-
-  log.error(
-    `conditional order skipped after processing error (errorId=${errorId})`,
-    { ...eventContext, sentryEventId },
-    normalizedError
-  );
-}
-
-function safeAuthConfirmations(): number {
-  const parsed = Number.parseInt(process.env.SAFE_AUTH_CONFIRMATIONS ?? "3", 10);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : 3;
-}
 
 interface DecodedConditionalOrderCreated {
   owner: Address;
   params: ConditionalOrderParams;
 }
+
+interface AcceptedOrder extends DecodedConditionalOrderCreated {
+  orderHash: string;
+  data: PolyswapOrderData;
+}
+
+type PersistedOrder = Awaited<ReturnType<typeof orderRepository.upsertLiveOrderFromEvent>>;
 
 function decodeLog(log: Log): DecodedConditionalOrderCreated | null {
   const decoded = decodeEventLog({
@@ -98,123 +49,142 @@ function decodeLog(log: Log): DecodedConditionalOrderCreated | null {
   };
 }
 
-async function processConditionalOrderCreated(
-  eventLog: Log,
-  options: { allowTrading?: boolean } = {}
-): Promise<void> {
-  const standardHandler = process.env.NEXT_PUBLIC_POLYSWAP_HANDLER;
-  const negRiskHandler = process.env.NEXT_PUBLIC_POLYSWAP_HANDLER_NEGRISK;
-  if (!standardHandler && !negRiskHandler) {
-    log.error("no Polyswap handler configured; skipping event");
-    return;
-  }
-  const ownHandlers = new Set(
-    [standardHandler, negRiskHandler]
-      .filter((h): h is string => Boolean(h))
-      .map((h) => h.toLowerCase())
-  );
+function readOwnHandlers(): ReadonlySet<string> {
+  return new Set(getAcceptedPolyswapHandlers().map((address) => address.toLowerCase()));
+}
 
-  const decoded = decodeLog(eventLog);
-  if (!decoded) return;
+function isOwnHandler(handler: string, ownHandlers: ReadonlySet<string>): boolean {
+  if (ownHandlers.has(handler.toLowerCase())) return true;
+  log.debug(`skipping event for foreign handler ${handler}`);
+  return false;
+}
 
-  if (!ownHandlers.has(decoded.params.handler.toLowerCase())) {
-    log.debug(`skipping event for foreign handler ${decoded.params.handler}`);
-    return;
-  }
-
-  if (
-    eventLog.transactionHash === null ||
-    eventLog.blockNumber === null ||
-    eventLog.logIndex === null
-  ) {
-    log.error("event missing block/tx/index — skipping");
-    return;
-  }
-
-  const orderHash = calculateOrderHash(decoded.params);
-  const data = decodeStaticInput(decoded.params.staticInput as Hex);
-  log.debug(`accepted owner=${decoded.owner} orderHash=${orderHash} block=${eventLog.blockNumber}`);
-
-  const client = getPublicClient();
+async function waitForSafeAuthorization(
+  client: PublicClient,
+  transactionHash: Hex
+): Promise<boolean> {
   try {
     const receipt = await client.waitForTransactionReceipt({
-      hash: eventLog.transactionHash,
-      confirmations: safeAuthConfirmations(),
+      hash: transactionHash,
+      confirmations: readPositiveInt("SAFE_AUTH_CONFIRMATIONS", 3),
       timeout: 5 * 60 * 1000,
     });
-    if (receipt.status !== "success") {
-      log.warn(`authorization tx ${eventLog.transactionHash} reverted; skipping`);
-      return;
-    }
+    if (receipt.status === "success") return true;
+    log.warn(`Safe authorization tx ${transactionHash} reverted; skipping`);
+    return false;
   } catch (error) {
-    log.error(`authorization tx ${eventLog.transactionHash} was not confirmed:`, error);
-    return;
+    log.error(`Safe authorization tx ${transactionHash} was not confirmed:`, error);
+    return false;
   }
+}
 
-  // An order owned by its receiver's CoW Shed comes from that EOA; otherwise the owner is a Safe.
-  const receiver = data.receiver as Address;
-  const isCowShed = cowShedAddress(receiver).toLowerCase() === decoded.owner.toLowerCase();
-
-  let persisted: { orderId: number; sentinelId: number | null; serverCreated: boolean } | undefined;
+async function persistLiveOrder(
+  order: AcceptedOrder,
+  eventLog: MinedLog
+): Promise<PersistedOrder | null> {
   try {
-    persisted = await DatabaseService.upsertLiveOrderFromEvent({
-      owner: decoded.owner,
-      ownerType: isCowShed ? "cowshed" : "safe",
-      account: isCowShed ? receiver : decoded.owner,
-      pollerScheduleId: isCowShed
-        ? pollerScheduleId({
-            funder: receiver,
-            handler: decoded.params.handler as Address,
-            owner: decoded.owner,
-            salt: decoded.params.salt as Hex,
-          })
-        : null,
-      orderHash,
-      handler: decoded.params.handler,
-      salt: decoded.params.salt,
-      data,
+    const persisted = await orderRepository.upsertLiveOrderFromEvent({
+      owner: order.owner,
+      orderHash: order.orderHash,
+      handler: order.params.handler,
+      salt: order.params.salt,
+      data: order.data,
       transactionHash: eventLog.transactionHash,
       blockNumber: Number(eventLog.blockNumber),
       logIndex: Number(eventLog.logIndex),
     });
-    log.info(`upserted live order ${orderHash} (owner ${decoded.owner})`);
-
-    // Persist the CoW UID now — both fill-detection paths look orders up by it.
-    try {
-      OrderUidCalculationService.initialize(client);
-      const orderUid = await OrderUidCalculationService.calculateCompleteOrderUidOnChain(
-        data,
-        decoded.owner,
-        decoded.params.handler as Address
-      );
-      await DatabaseService.updateOrderUid(orderHash, orderUid);
-      log.debug(`stored order_uid ${orderUid} for ${orderHash}`);
-    } catch (uidErr) {
-      log.warn(
-        `order_uid computation failed for ${orderHash}; will retry on backfill: ${
-          uidErr instanceof Error ? uidErr.message : String(uidErr)
-        }`
-      );
-    }
+    log.info(`upserted live order ${order.orderHash} (owner ${order.owner})`);
+    return persisted;
   } catch (err) {
     log.error("upsertLiveOrderFromEvent failed:", err);
+    return null;
+  }
+}
+
+async function storeUidOrDeferToBackfill(
+  client: PublicClient,
+  order: AcceptedOrder
+): Promise<void> {
+  try {
+    const orderUid = await storeOrderUid(client, {
+      orderHash: order.orderHash,
+      data: order.data,
+      owner: order.owner,
+      handler: order.params.handler as Address,
+    });
+    log.debug(`stored order_uid ${orderUid} for ${order.orderHash}`);
+  } catch (uidErr) {
+    log.warn(
+      `order_uid computation failed for ${order.orderHash}; will retry on backfill: ${
+        uidErr instanceof Error ? uidErr.message : String(uidErr)
+      }`
+    );
+  }
+}
+
+async function activateSentinelIfAllowed(
+  order: AcceptedOrder,
+  persisted: PersistedOrder,
+  authorizationTxHash: Hex,
+  options: EventHandlingOptions
+): Promise<void> {
+  if (!persisted.serverCreated || persisted.sentinelId === null) {
+    log.warn(
+      `order ${order.orderHash} has no matching server-created sentinel; privileged activation skipped`
+    );
+    return;
+  }
+  if (options.allowTrading !== true) {
+    log.debug(`sentinel activation disabled for order ${order.orderHash} in listener-only mode`);
+    return;
+  }
+  try {
+    await activateSentinel(persisted.sentinelId, authorizationTxHash, {
+      handler: order.params.handler,
+      polymarketOrderHash: order.data.polymarketOrderHash,
+      makerAmount: order.data.polymarketMakerAmount,
+    });
+  } catch (err) {
+    // The sentinel remains prepared and can be retried by the health check.
+    log.error(`sentinel activation failed for order ${order.orderHash}:`, err);
+  }
+}
+
+async function processConditionalOrderCreated(
+  eventLog: Log,
+  options: EventHandlingOptions
+): Promise<void> {
+  const ownHandlers = readOwnHandlers();
+  if (ownHandlers.size === 0) {
+    log.error("no Polyswap handler configured; skipping event");
     return;
   }
 
-  if (persisted.serverCreated && persisted.sentinelId !== null && options.allowTrading === true) {
-    try {
-      await activateSentinel(persisted.sentinelId, eventLog.transactionHash);
-    } catch (err) {
-      // The sentinel remains prepared and can be retried by the health check.
-      log.error(`sentinel activation failed for order ${orderHash}:`, err);
-    }
-  } else if (!persisted.serverCreated || persisted.sentinelId === null) {
-    log.warn(
-      `order ${orderHash} has no matching server-created sentinel; privileged activation skipped`
-    );
-  } else {
-    log.debug(`sentinel activation disabled for order ${orderHash} in listener-only mode`);
+  const decoded = decodeLog(eventLog);
+  if (!decoded || !isOwnHandler(decoded.params.handler, ownHandlers)) return;
+
+  if (!isMinedLog(eventLog)) {
+    log.error("event missing block/tx/index — skipping");
+    return;
   }
+
+  const order: AcceptedOrder = {
+    ...decoded,
+    orderHash: calculateOrderHash(decoded.params),
+    data: decodeStaticInput(decoded.params.staticInput as Hex),
+  };
+  log.debug(
+    `accepted owner=${order.owner} orderHash=${order.orderHash} block=${eventLog.blockNumber}`
+  );
+
+  const client = getPublicClient();
+  if (!(await waitForSafeAuthorization(client, eventLog.transactionHash))) return;
+
+  const persisted = await persistLiveOrder(order, eventLog);
+  if (!persisted) return;
+
+  await storeUidOrDeferToBackfill(client, order);
+  await activateSentinelIfAllowed(order, persisted, eventLog.transactionHash, options);
 }
 
 /**
@@ -224,7 +194,7 @@ async function processConditionalOrderCreated(
  */
 export async function handleConditionalOrderCreated(
   eventLog: Log,
-  options: { allowTrading?: boolean } = {}
+  options: EventHandlingOptions = {}
 ): Promise<void> {
   try {
     await processConditionalOrderCreated(eventLog, options);

@@ -1,23 +1,9 @@
 import { type NextRequest, NextResponse } from "next/server";
-import { DatabaseService } from "../../../../../../backend/services/databaseService";
-import { verifySignature } from "@/backend/utils/signatureVerification";
-import { getPublicClient } from "@/backend/listener/blockchainProvider";
+import { orderRepository } from "@/backend/db/orderRepository";
 import { toPublicPolyswapOrder } from "@/backend/utils/publicPolyswapOrder";
-import { createApiErrorResponder } from "@/lib/apiError";
-import { getPostHogClient } from "@/lib/posthog-server";
+import { createApiErrorResponder } from "@/server/apiError";
 
 const apiError = createApiErrorResponder("api-order-id");
-
-interface DeleteDraftBody {
-  signature: string;
-  timestamp: number;
-}
-
-function isDeleteBody(value: unknown): value is DeleteDraftBody {
-  if (value === null || typeof value !== "object") return false;
-  const v = value as Record<string, unknown>;
-  return typeof v.signature === "string" && typeof v.timestamp === "number";
-}
 
 /**
  * @swagger
@@ -63,7 +49,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       });
     }
 
-    const order = await DatabaseService.getPolyswapOrderById(orderId);
+    const order = await orderRepository.getPolyswapOrderById(orderId);
     if (!order) {
       return apiError({
         status: 404,
@@ -79,71 +65,5 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     });
   } catch (error) {
     return apiError({ status: 500, error: "Failed to fetch order", cause: error });
-  }
-}
-
-export async function DELETE(
-  request: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
-) {
-  try {
-    const { id } = await params;
-    const orderId = Number(id);
-    if (!Number.isInteger(orderId) || orderId <= 0) {
-      return apiError({ status: 400, error: "Invalid order id" });
-    }
-
-    let body: unknown;
-    try {
-      body = await request.json();
-    } catch (error) {
-      return apiError({ status: 400, error: "Invalid JSON body", cause: error });
-    }
-    if (!isDeleteBody(body)) {
-      return apiError({
-        status: 400,
-        error: "Invalid request body",
-        message: "Body must include { signature: string, timestamp: number }",
-      });
-    }
-
-    const order = await DatabaseService.getPolyswapOrderById(orderId);
-    if (!order) {
-      return apiError({ status: 404, error: "Order not found" });
-    }
-    if (order.status !== "draft") {
-      return apiError({
-        status: 400,
-        error:
-          "Only drafts can be deleted off-chain. Live orders must be removed via ComposableCoW.remove(orderHash).",
-      });
-    }
-
-    const verification = await verifySignature({
-      action: "cancel_draft",
-      orderIdentifier: String(orderId),
-      timestamp: body.timestamp,
-      chainId: 137,
-      signature: body.signature,
-      expectedAddress: order.account,
-      publicClient: getPublicClient(),
-    });
-    if (!verification.valid) {
-      return apiError({ status: 401, error: verification.error ?? "Unauthorized" });
-    }
-
-    await DatabaseService.deletePolyswapOrderById(orderId);
-
-    const posthog = getPostHogClient();
-    posthog.capture({
-      distinctId: order.account.toLowerCase(),
-      event: "swap_draft_cancelled",
-      properties: { order_id: orderId },
-    });
-    await posthog.flush();
-
-    return NextResponse.json({ success: true });
-  } catch (error) {
-    return apiError({ status: 500, error: "Failed to delete draft order", cause: error });
   }
 }
