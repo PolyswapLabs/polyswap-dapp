@@ -2,11 +2,22 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import { toPolyswapOrderRow, type OrderStatus } from "./rowMappers";
 import type {
+  OrderOwnership,
   PolyswapOrderRow,
   PolyswapOrderData,
   PolyswapOrderRecord,
   SoldPositionInput,
 } from "@/backend/interfaces/PolyswapOrder";
+
+function ownershipColumns(o: OrderOwnership) {
+  return {
+    owner: o.owner.toLowerCase(),
+    ownerType: o.ownerType,
+    account: o.account.toLowerCase(),
+    receiver: o.receiver.toLowerCase(),
+    pollerScheduleId: o.pollerScheduleId?.toLowerCase() ?? null,
+  };
+}
 
 export const orderRepository = {
   // ============================================================
@@ -14,6 +25,7 @@ export const orderRepository = {
   // ============================================================
 
   async insertPolyswapOrderFromForm(orderData: {
+    ownership: OrderOwnership;
     orderHash: string;
     handler: string;
     sellToken: string;
@@ -23,7 +35,6 @@ export const orderRepository = {
     startDate: string;
     deadline: string;
     marketId: string;
-    owner: string;
     outcomeSelected: string;
     betPercentageValue: number;
     polymarketOrderHash: string;
@@ -35,7 +46,7 @@ export const orderRepository = {
   }): Promise<number> {
     const created = await prisma.polyswapOrder.create({
       data: {
-        owner: orderData.owner.toLowerCase(),
+        ...ownershipColumns(orderData.ownership),
         orderHash: orderData.orderHash,
         handler: orderData.handler.toLowerCase(),
         sellToken: orderData.sellToken.toLowerCase(),
@@ -69,7 +80,7 @@ export const orderRepository = {
 
     const data: Prisma.PolyswapOrderUncheckedCreateInput = {
       orderHash: order.orderHash,
-      owner: order.owner.toLowerCase(),
+      ...ownershipColumns(order),
       handler: order.handler.toLowerCase(),
       sellToken: order.sellToken.toLowerCase(),
       buyToken: order.buyToken.toLowerCase(),
@@ -93,7 +104,7 @@ export const orderRepository = {
       where: { orderHash: order.orderHash },
       create: data,
       update: {
-        owner: data.owner,
+        ...ownershipColumns(order),
         handler: data.handler,
         sellToken: data.sellToken,
         buyToken: data.buyToken,
@@ -119,10 +130,11 @@ export const orderRepository = {
   /**
    * - If a draft row exists for (order_hash, owner) → upgrade to live
    *   and stamp the on-chain coordinates. Standard frontend-then-listener path.
+   *   The draft keeps the ownership classified when it was created.
    * - Otherwise → fresh live insert. Catch-up path when the draft was lost.
    */
   async upsertLiveOrderFromEvent(input: {
-    owner: string;
+    ownership: OrderOwnership;
     orderHash: string;
     handler: string;
     salt: string;
@@ -131,11 +143,10 @@ export const orderRepository = {
     transactionHash: string;
     logIndex: number;
   }): Promise<{ orderId: number; sentinelId: number | null; serverCreated: boolean }> {
-    const ownerLc = input.owner.toLowerCase();
     const draft = await prisma.polyswapOrder.findFirst({
       where: {
         orderHash: input.orderHash,
-        owner: ownerLc,
+        owner: input.ownership.owner.toLowerCase(),
         status: "draft",
       },
       select: { id: true, sentinelId: true },
@@ -164,8 +175,8 @@ export const orderRepository = {
     }
 
     const orderId = await orderRepository.insertPolyswapOrder({
+      ...input.ownership,
       orderHash: input.orderHash,
-      owner: ownerLc,
       handler: input.handler.toLowerCase(),
       sellToken: input.data.sellToken,
       buyToken: input.data.buyToken,
@@ -185,13 +196,14 @@ export const orderRepository = {
     return { orderId, sentinelId: null, serverCreated: false };
   },
 
-  async getPolyswapOrdersByOwner(
-    ownerAddress: string,
+  /** Orders created by `account`: a Safe, or an EOA whose orders its CoW Shed owns. */
+  async getPolyswapOrdersByAccount(
+    account: string,
     limit: number = 100,
     offset: number = 0
   ): Promise<PolyswapOrderRow[]> {
     const rows = await prisma.polyswapOrder.findMany({
-      where: { owner: ownerAddress.toLowerCase() },
+      where: { account: account.toLowerCase() },
       orderBy: { createdAt: "desc" },
       take: limit,
       skip: offset,

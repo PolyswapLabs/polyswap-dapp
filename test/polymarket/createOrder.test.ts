@@ -3,19 +3,20 @@ import { test } from "node:test";
 import type { Address, Hex } from "viem";
 import {
   EXPIRY_OPTIONS,
+  buildCowShedCalls,
   buildSafeCalls,
   computeMinBuyAmount,
   deadlineFromExpiry,
   expiryRecapLabel,
-  toSafeCall,
   toWei,
 } from "../../src/client/orders/createOrder";
+import { toTxCall } from "../../src/client/tx";
 
 const tx = (to: string, value = "0") => ({ to: to as Address, data: "0x01" as Hex, value });
 
-test("toSafeCall converts the decimal value and treats an empty one as zero", () => {
-  assert.deepEqual(toSafeCall(tx("0xa", "12")), { to: "0xa", data: "0x01", value: 12n });
-  assert.equal(toSafeCall(tx("0xa", "")).value, 0n);
+test("toTxCall converts the decimal value and treats an empty one as zero", () => {
+  assert.deepEqual(toTxCall(tx("0xa", "12")), { to: "0xa", data: "0x01", value: 12n });
+  assert.equal(toTxCall(tx("0xa", "")).value, 0n);
 });
 
 test("toWei keeps six decimals of precision before scaling", () => {
@@ -83,5 +84,26 @@ test("buildSafeCalls runs the fallback handler setup first", () => {
   assert.deepEqual(
     buildSafeCalls({ ...order, fallbackSetupTx: tx("0xfallback") }, 100n).map((c) => c.to),
     ["0xfallback", "0xcreate"]
+  );
+});
+
+const cowShedOrder = { approvalTx: tx("0xapprove"), setupTx: tx("0xsetup"), shedDeployed: true };
+
+test("buildCowShedCalls approves the poller first when the wallet's allowance is short", () => {
+  assert.deepEqual(
+    buildCowShedCalls(cowShedOrder, "USDC").map((c) => [c.to, c.label]),
+    [
+      ["0xapprove", "Approve USDC"],
+      ["0xsetup", "Create the swap"],
+    ]
+  );
+});
+
+test("buildCowShedCalls sends only the setup once the poller is approved", () => {
+  assert.deepEqual(
+    buildCowShedCalls({ ...cowShedOrder, approvalTx: null, shedDeployed: false }, "USDC").map(
+      (c) => c.label
+    ),
+    ["Set up your CoW Shed and create the swap"]
   );
 });

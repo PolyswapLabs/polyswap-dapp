@@ -1,10 +1,11 @@
+import { randomBytes } from "node:crypto";
 import { getPolyswapHandlerAddress, type TradingContext } from "../polymarket/config";
 import {
   bytesToHex,
-  encodeAbiParameters,
   encodeFunctionData,
+  erc20Abi,
   getAddress,
-  keccak256,
+  maxUint256,
   zeroHash,
   type Address,
   type Hex,
@@ -12,11 +13,6 @@ import {
 import { type PolyswapOrderData, type ConditionalOrderParams } from "../interfaces/PolyswapOrder";
 import composableCowAbi from "../../abi/composableCoW.json";
 import { encodeStaticInput } from "../utils/conditionalOrderCodec";
-
-// CoW Protocol GPv2VaultRelayer: the spender settlement pulls the order owner's sell tokens through.
-export const VAULT_RELAYER_ADDRESS: Address = getAddress(
-  process.env.VAULT_RELAYER ?? "0xC92E8bdf79f0507f65a392b0ab4667716BFE0110"
-);
 
 const VALUE_FACTORY_ADDRESS: Address = getAddress(
   process.env.VALUE_FACTORY ?? "0x52eD56Da04309Aca4c3FECC595298d80C2f16BAc"
@@ -86,25 +82,19 @@ export function encodePolyswapOrderData(orderData: PolyswapOrderData): string {
   });
 }
 
+/** Random salt keeping otherwise identical conditional orders (and poller schedules) distinct. */
+export function newOrderSalt(): Hex {
+  return bytesToHex(randomBytes(32));
+}
+
 export function createConditionalOrderParams(
   orderData: PolyswapOrderData,
   options: TradingContext & { salt?: string }
 ): ConditionalOrderParams {
-  const orderSalt =
-    options.salt ??
-    keccak256(
-      encodeAbiParameters(
-        [{ type: "string" }, { type: "uint256" }],
-        ["Polyswap", BigInt(Date.now())]
-      )
-    );
-
-  const staticInput = encodePolyswapOrderData(orderData);
-
   return {
     handler: getPolyswapHandlerAddress(options),
-    salt: orderSalt,
-    staticInput,
+    salt: options.salt ?? newOrderSalt(),
+    staticInput: encodePolyswapOrderData(orderData),
   };
 }
 
@@ -113,11 +103,19 @@ export function encodeCreateWithContextCallData(
   valueFactory: Address = VALUE_FACTORY_ADDRESS,
   data: Hex = "0x",
   dispatch: boolean = true
-): string {
+): Hex {
   return encodeFunctionData({
     abi: composableCowAbi,
     functionName: "createWithContext",
     args: [params, valueFactory, data, dispatch],
+  });
+}
+
+export function encodeApproveMaxCalldata(spender: Address): Hex {
+  return encodeFunctionData({
+    abi: erc20Abi,
+    functionName: "approve",
+    args: [spender, maxUint256],
   });
 }
 

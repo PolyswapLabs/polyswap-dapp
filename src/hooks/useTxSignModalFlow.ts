@@ -1,18 +1,16 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { useSafeSignFlow } from "@/hooks/safe/useSafeSignFlow";
-import type { SafeCall } from "@/client/safe/types";
+import type { TxCall, TxFlow } from "@/client/tx";
 
 /**
- * Wraps the Safe transaction machine with the modal's lifecycle: a guard against
+ * Wraps a transaction flow (Safe or EOA) with the modal's lifecycle: a guard against
  * sending twice, and a reset once a finished flow is closed.
  */
-export function useSafeSignModalFlow(calls: SafeCall[], open: boolean) {
-  const { state, send, reset } = useSafeSignFlow();
+export function useTxSignModalFlow({ state, send, reset }: TxFlow, calls: TxCall[], open: boolean) {
   // React state is not a synchronous mutex: two clicks can observe the same
   // state before the component renders again. Keep an imperative guard so the
-  // Safe transaction cannot be requested twice.
+  // transaction cannot be requested twice.
   const actionInFlightRef = useRef(false);
 
   // On modal close: clean up state ONLY for terminal phases. Mid-flight closes

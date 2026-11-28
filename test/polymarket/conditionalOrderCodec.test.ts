@@ -35,6 +35,7 @@ const dbRow = (polymarketMakerAmount: string | null) =>
     sell_token: fields.sellToken,
     buy_token: fields.buyToken,
     owner: fields.receiver,
+    receiver: fields.receiver,
     sell_amount: "1000000",
     min_buy_amount: "5",
     start_time: new Date(1_700_000_000_000),

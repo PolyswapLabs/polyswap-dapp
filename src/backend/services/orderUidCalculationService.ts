@@ -84,13 +84,13 @@ async function calculateOrderUidOnChain(
 
 /**
  * Defaults `polymarketOrderHash` and `appData` to bytes32 zero when null, matching the legacy
- * behavior used by drafts. In PolySwap the receiver is the owner.
+ * behavior used by drafts.
  */
 function createPolyswapOrderDataFromDbOrder(dbOrder: PolyswapOrderRow): PolyswapOrderData {
   return {
     sellToken: dbOrder.sell_token,
     buyToken: dbOrder.buy_token,
-    receiver: dbOrder.owner,
+    receiver: dbOrder.receiver,
     sellAmount: dbOrder.sell_amount.toString(),
     minBuyAmount: dbOrder.min_buy_amount.toString(),
     t0: Math.floor(new Date(dbOrder.start_time).getTime() / 1000).toString(),

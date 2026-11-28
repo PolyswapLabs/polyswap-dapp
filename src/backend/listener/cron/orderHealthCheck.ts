@@ -1,6 +1,7 @@
 import { zeroHash, type Address, type Hex } from "viem";
 import type { PolyswapOrderRow } from "@/backend/interfaces/PolyswapOrder";
 import { syncCowOrderStatus } from "@/backend/listener/orderHealth/cowOrderbookSync";
+import { flagCowShedFundingShortfall } from "@/backend/listener/orderHealth/cowShedFunding";
 import { expireIfNeeded } from "@/backend/listener/orderHealth/expiry";
 import { extractRevertData, recordRevert } from "@/backend/listener/orderHealth/revertClassifier";
 import { createLogger } from "@/backend/logger";
@@ -21,7 +22,7 @@ export function reconstructStaticInput(order: PolyswapOrderRow): Hex {
   return encodeStaticInput({
     sellToken: order.sell_token as Address,
     buyToken: order.buy_token as Address,
-    receiver: order.owner as Address,
+    receiver: order.receiver as Address,
     sellAmount: BigInt(order.sell_amount),
     minBuyAmount: BigInt(order.min_buy_amount),
     t0: BigInt(Math.floor(new Date(order.start_time).getTime() / 1000)),
@@ -81,6 +82,9 @@ export async function checkTradeability(order: PolyswapOrderRow): Promise<void> 
     return;
   }
   await markFillable(order);
+  await flagCowShedFundingShortfall(order).catch((err: unknown) =>
+    log.warn(`order ${order.id}: funding check failed`, err)
+  );
 }
 
 async function runOrderHealthCheck(): Promise<void> {

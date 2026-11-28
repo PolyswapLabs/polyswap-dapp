@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import type { Address } from "viem";
 import { Icon, PolymarketIcon } from "@/components/icons";
 import { Button } from "@/components/primitives/Button";
 import { BackLink, DefinitionRow, ErrorAlert } from "@/components/primitives/PageBlocks";
@@ -16,7 +15,7 @@ interface SwapHeaderProps {
   marketQuestion: string | undefined;
   isTitlePending: boolean;
   cancellable: boolean;
-  /** Draft whose Safe transaction is not confirmed yet: cancel is locked until it goes live. */
+  /** Draft whose creation transaction is not confirmed yet: cancel is locked until it goes live. */
   confirming: boolean;
   cancelPending: boolean;
   cancelError: string | null;
@@ -81,7 +80,7 @@ export function SwapHeader({
             </Button>
             {confirming && (
               <p className="max-w-56 text-right text-xs text-ink-3">
-                You can cancel once your Safe transaction is confirmed.
+                You can cancel once your transaction is confirmed.
               </p>
             )}
             {cancelNotice && (
@@ -105,6 +104,39 @@ function cancelButtonLabel(confirming: boolean, cancelPending: boolean): string 
 export function RetryNote({ retryAt }: { retryAt: number | null }) {
   if (retryAt === null || retryAt <= Math.floor(Date.now() / 1000)) return null;
   return <> · retry around {formatDateTime(retryAt * 1000)}</>;
+}
+
+/** A live CoW Shed order the wallet can no longer fund: the poller can't pull the sell amount. */
+export function FundingShortfallNotice({ order }: { order: OrderViewModel }) {
+  return (
+    <ErrorAlert className="mt-4 px-4 py-3 text-sm">
+      Your wallet&apos;s {order.sellSymbol} balance or approval no longer covers this swap. Top it
+      up before the trigger fires, or the swap can&apos;t settle.
+    </ErrorAlert>
+  );
+}
+
+/** Sell tokens the poller pulled into the wallet's CoW Shed for a swap that didn't settle. */
+export function WithdrawFundsCard({
+  amountLabel,
+  pending,
+  onWithdraw,
+}: {
+  amountLabel: string;
+  pending: boolean;
+  onWithdraw: () => void;
+}) {
+  return (
+    <section aria-label="Funds to withdraw" className="border border-ink bg-paper p-5">
+      <p className="eyebrow mb-3">Funds to withdraw</p>
+      <p className="text-sm text-ink-2">
+        {amountLabel} were moved to your CoW Shed for this swap, which didn&apos;t settle.
+      </p>
+      <Button variant="ink" size="md" className="mt-3" disabled={pending} onClick={onWithdraw}>
+        Withdraw {amountLabel}
+      </Button>
+    </section>
+  );
 }
 
 function OrderErrorNotice({ order }: { order: OrderViewModel }) {
@@ -183,28 +215,16 @@ function cowOrderCaption(order: OrderViewModel): string {
     : "Will appear here once the trigger fires and the swap settles.";
 }
 
-export function CowOrderCard({
-  order,
-  walletAddress,
-}: {
-  order: OrderViewModel;
-  walletAddress: Address | undefined;
-}) {
+export function CowOrderCard({ order }: { order: OrderViewModel }) {
   return (
     <section aria-label="CoW order" className="border border-ink bg-paper p-5">
-      <CowExplorerLink order={order} walletAddress={walletAddress} />
+      <CowExplorerLink order={order} />
       <p className="mt-2 text-xs text-ink-3">{cowOrderCaption(order)}</p>
     </section>
   );
 }
 
-function CowExplorerLink({
-  order,
-  walletAddress,
-}: {
-  order: OrderViewModel;
-  walletAddress: Address | undefined;
-}) {
+function CowExplorerLink({ order }: { order: OrderViewModel }) {
   if (order.phase === "filled" && order.orderUid) {
     return (
       <ExternalLink href={`https://explorer.cow.fi/pol/orders/${order.orderUid}`}>
@@ -212,17 +232,13 @@ function CowExplorerLink({
       </ExternalLink>
     );
   }
-  if (walletAddress) {
-    return (
-      <ExternalLink href={`https://explorer.cow.fi/pol/address/${walletAddress}`}>
-        See this wallet&apos;s orders on CoW Explorer
-      </ExternalLink>
-    );
-  }
+  // CoW indexes orders under their on-chain owner: the Safe, or the EOA's CoW Shed.
   return (
-    <p className="text-sm text-ink-3">
-      Order will appear on CoW Explorer once the watch-tower picks it up.
-    </p>
+    <ExternalLink href={`https://explorer.cow.fi/pol/address/${order.owner}`}>
+      {order.ownerType === "cowshed"
+        ? "See your CoW Shed's orders on CoW Explorer"
+        : "See this wallet's orders on CoW Explorer"}
+    </ExternalLink>
   );
 }
 

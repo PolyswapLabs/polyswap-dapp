@@ -6,17 +6,18 @@ import { getOrderById } from "../../src/client/api/polyswapApi";
 import { planCancel, removeOrderCalls } from "../../src/client/orders/cancelSwap";
 import { DRAFT_POLL_MS, ordersRefetchInterval } from "../../src/client/orders/draftPolling";
 import { COMPOSABLE_COW } from "../../src/shared/contracts";
+import { cowShedAbi, cowShedAddress, shedRemoveOrderCalls } from "../../src/shared/cowShed";
 
 const HASH = "0xabc0000000000000000000000000000000000000000000000000000000000001";
 
-test("a live order is removed on-chain through the Safe", () => {
+test("a live order is removed on-chain by its owner", () => {
   assert.deepEqual(planCancel({ status: "live", order_hash: HASH }), {
     kind: "remove_on_chain",
     orderHash: HASH,
   });
 });
 
-test("a draft cannot be cancelled until its Safe transaction is confirmed", () => {
+test("a draft cannot be cancelled until its creation transaction is confirmed", () => {
   assert.deepEqual(planCancel({ status: "draft", order_hash: HASH }), { kind: "confirming" });
 });
 
@@ -72,4 +73,19 @@ test("orders are polled only while one of them is a draft", () => {
   assert.equal(ordersRefetchInterval([{ status: "live" }, { status: "draft" }]), DRAFT_POLL_MS);
   assert.equal(ordersRefetchInterval([{ status: "live" }, { status: "filled" }]), false);
   assert.equal(ordersRefetchInterval(undefined), false);
+});
+
+test("a CoW Shed order is removed by the EOA's shed, returning any pulled funds", () => {
+  const account = "0x1111111111111111111111111111111111111111";
+  const sellToken = "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174";
+  const [call, ...rest] = removeOrderCalls(HASH, { account, sellToken, refund: 5n });
+
+  assert.equal(rest.length, 0);
+  assert.equal(call?.to, cowShedAddress(account));
+  assert.equal(call?.value, 0n);
+  const { functionName, args } = decodeFunctionData({ abi: cowShedAbi, data: call?.data ?? "0x" });
+  assert.equal(functionName, "trustedExecuteHooks");
+  assert.deepEqual(args, [
+    shedRemoveOrderCalls(HASH, { token: sellToken, to: account, amount: 5n }),
+  ]);
 });

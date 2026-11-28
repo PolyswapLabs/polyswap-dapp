@@ -5,16 +5,16 @@ import { useAccount, useCapabilities } from "wagmi";
 import { polygon } from "wagmi/chains";
 import type { Address } from "viem";
 
-type SafeAccountState = {
-  /** The connected Safe contract address. Undefined if not connected. */
-  safeAddress: Address | undefined;
+type WalletAccountState = {
+  /** The connected wallet (a Safe or an EOA). Undefined if not connected. */
+  address: Address | undefined;
   /** True when the wallet advertises EIP-5792 atomicBatch capability. */
   supports5792: boolean;
   /** True after wagmi has finished its first connector probe. Hydration-safe. */
   isReady: boolean;
 };
 
-export function useSafeAccount(): SafeAccountState {
+export function useWalletAccount(): WalletAccountState {
   const { address, status, chainId } = useAccount();
 
   const [isReady, setIsReady] = useState(false);
@@ -40,7 +40,7 @@ export function useSafeAccount(): SafeAccountState {
     Boolean((cap as { atomicBatch?: { supported?: boolean } } | undefined)?.atomicBatch?.supported);
 
   return {
-    safeAddress: address,
+    address,
     supports5792,
     isReady,
   };

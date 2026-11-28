@@ -11,7 +11,7 @@ const OWNER = "0x1111111111111111111111111111111111111111";
 const get = (query: string) => GET(new NextRequest(`http://localhost/api/polyswap/orders${query}`));
 
 test("listing orders without a filter is rejected and never reads the table", async (t) => {
-  const read = t.mock.method(orderRepository, "getPolyswapOrdersByOwner", async () => []);
+  const read = t.mock.method(orderRepository, "getPolyswapOrdersByAccount", async () => []);
 
   const response = await get("");
 
@@ -20,7 +20,7 @@ test("listing orders without a filter is rejected and never reads the table", as
 });
 
 test("listing orders for an owner still works", async (t) => {
-  const read = t.mock.method(orderRepository, "getPolyswapOrdersByOwner", async () => []);
+  const read = t.mock.method(orderRepository, "getPolyswapOrdersByAccount", async () => []);
 
   const response = await get(`?owner=${OWNER}`);
 

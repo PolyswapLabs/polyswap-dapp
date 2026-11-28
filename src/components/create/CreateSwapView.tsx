@@ -13,9 +13,9 @@ import {
   describeTriggerSentence,
 } from "@/hooks/useCreateOrderForm";
 import { useSwapEstimates } from "@/hooks/useSwapEstimates";
-import { useSafeAccount } from "@/hooks/safe/useSafeAccount";
+import { useWalletAccount } from "@/hooks/useWalletAccount";
 import { CREATION_PAUSED_MESSAGE, useSubmitSwap } from "@/hooks/useSubmitSwap";
-import { SafeSignModal } from "@/components/modals/SafeSignModal";
+import { TxSignModal } from "@/components/modals/TxSignModal";
 import { MarketSummaryCard } from "./MarketSummaryCard";
 import { CreateForm } from "./CreateForm";
 import { RecapPanel } from "./RecapPanel";
@@ -31,12 +31,12 @@ interface Props {
 export function CreateSwapView({ marketId }: Props) {
   const { data: market, isLoading, isError, error: marketError } = useMarket(marketId);
   const { state, derived, set } = useCreateOrderForm();
-  const { safeAddress, isReady: walletReady } = useSafeAccount();
+  const { address: account, isReady: walletReady } = useWalletAccount();
   const estimates = useSwapEstimates({
     fromToken: state.fromToken,
     toToken: state.toToken,
     amountIn: state.amountIn,
-    userAddress: safeAddress,
+    userAddress: account,
   });
   const { orderCreationDisabled, polymarketSentinelPostOnly } = useRuntimeConfig();
 
@@ -49,7 +49,7 @@ export function CreateSwapView({ marketId }: Props) {
     market,
     state,
     estimates,
-    safeAddress,
+    account,
     walletReady,
     orderCreationDisabled,
     postOnlyEnabled: polymarketSentinelPostOnly,
@@ -158,7 +158,7 @@ export function CreateSwapView({ marketId }: Props) {
 
       <MobileActionBar amountInUsd={estimates.amountInUsd} review={review} />
 
-      {signModal && <SafeSignModal {...signModal} summary={modalSummary} />}
+      {signModal && <TxSignModal {...signModal} summary={modalSummary} />}
     </div>
   );
 }

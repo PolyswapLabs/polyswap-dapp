@@ -9,7 +9,9 @@ import { useWalletModal } from "@/components/modals/WalletModalProvider";
 import type { CreateFormState } from "@/hooks/useCreateOrderForm";
 import { ordersQueryKey } from "@/hooks/useOrders";
 import type { SwapEstimates } from "@/hooks/useSwapEstimates";
+import type { TxSignModalProps } from "@/components/modals/TxSignModal";
 import {
+  buildCowShedCalls,
   buildSafeCalls,
   computeMinBuyAmount,
   deadlineFromExpiry,
@@ -20,7 +22,6 @@ import { postOnlyCrossingMessage, type PostOnlyBuyCheck } from "@/shared/orders/
 import { capturePostHogEvent } from "@/client/analytics";
 import { formatQuoteError } from "@/client/orders/quoteErrors";
 import { createPolyswapOrder } from "@/client/api/polyswapApi";
-import type { SafeCall } from "@/client/safe/types";
 import type { MarketViewModel } from "@/types/viewModels";
 
 export const CREATION_PAUSED_MESSAGE =
@@ -30,7 +31,8 @@ interface SubmitSwapParams {
   market: MarketViewModel | null | undefined;
   state: CreateFormState;
   estimates: SwapEstimates;
-  safeAddress: Address | undefined;
+  /** Connected wallet: a Safe, or an EOA trading through its CoW Shed. */
+  account: Address | undefined;
   walletReady: boolean;
   orderCreationDisabled: boolean;
   postOnlyEnabled: boolean;
@@ -44,12 +46,12 @@ function requireAddress(address: string, role: "Sell" | "Buy"): Address {
   return address;
 }
 
-/** Validates the create form, creates the draft order and opens the Safe flow. */
+/** Validates the create form, creates the draft order and opens the wallet's signing flow. */
 export function useSubmitSwap({
   market,
   state,
   estimates,
-  safeAddress,
+  account,
   walletReady,
   orderCreationDisabled,
   postOnlyEnabled,
@@ -61,7 +63,7 @@ export function useSubmitSwap({
   const router = useRouter();
 
   const [signOpen, setSignOpen] = useState(false);
-  const [calls, setCalls] = useState<SafeCall[] | null>(null);
+  const [signing, setSigning] = useState<Pick<TxSignModalProps, "wallet" | "calls"> | null>(null);
   const [signingError, setSigningError] = useState<string | null>(null);
   const [isPreparingTx, setIsPreparingTx] = useState(false);
   const orderIdRef = useRef<number | null>(null);
@@ -100,7 +102,7 @@ export function useSubmitSwap({
       setSigningError(blocker);
       return;
     }
-    if (!safeAddress || !walletReady) {
+    if (!account || !walletReady) {
       wallet.open();
       return;
     }
@@ -138,7 +140,7 @@ export function useSubmitSwap({
         startDate: "now",
         deadline: deadlineFromExpiry(state.expiry),
         marketId: market.id,
-        owner: safeAddress,
+        owner: account,
       });
 
       orderIdRef.current = order.orderId;
@@ -150,14 +152,18 @@ export function useSubmitSwap({
         expiry: state.expiry,
       });
 
-      const allowance = await publicClient.readContract({
-        address: order.sellToken,
-        abi: erc20Abi,
-        functionName: "allowance",
-        args: [safeAddress, order.vaultRelayer],
-      });
-
-      setCalls(buildSafeCalls(order, allowance));
+      if (order.kind === "cowshed") {
+        // The sell amount stays in the wallet; the order lives on its CoW Shed.
+        setSigning({ wallet: "eoa", calls: buildCowShedCalls(order, fromToken.symbol) });
+      } else {
+        const allowance = await publicClient.readContract({
+          address: order.sellToken,
+          abi: erc20Abi,
+          functionName: "allowance",
+          args: [account, order.vaultRelayer],
+        });
+        setSigning({ wallet: "safe", calls: buildSafeCalls(order, allowance) });
+      }
       setSignOpen(true);
     } catch (err) {
       setSigningError(getErrorMessage(err, "Something went wrong."));
@@ -170,7 +176,7 @@ export function useSubmitSwap({
     // The draft row already exists; the listener flips it to live once the
     // ConditionalOrderCreated event is observed. Invalidate the orders query
     // so the next refetch picks the new row up.
-    queryClient.invalidateQueries({ queryKey: ordersQueryKey(safeAddress) });
+    queryClient.invalidateQueries({ queryKey: ordersQueryKey(account) });
     setSignOpen(false);
     const orderId = orderIdRef.current;
     if (orderId !== null) {
@@ -179,10 +185,10 @@ export function useSubmitSwap({
     }
   };
 
-  const signModal = calls && {
+  const signModal = signing && {
+    ...signing,
     open: signOpen,
     onClose: () => setSignOpen(false),
-    calls,
     onConfirmed,
   };
 

@@ -7,9 +7,11 @@ import { useAccount } from "wagmi";
 import { ordersQueryKey } from "@/hooks/useOrders";
 import type { OrderViewModel } from "@/hooks/orders/orderMapper";
 import { getOrderById } from "@/client/api/polyswapApi";
+import type { Address, Hex } from "viem";
 import { planCancel, removeOrderCalls, type CancelOutcome } from "@/client/orders/cancelSwap";
 import { finalizeRemoval } from "@/client/orders/finalizeRemoval";
-import type { SafeCall } from "@/client/safe/types";
+import type { TxCall } from "@/client/tx";
+import type { useCowShedOrderFunds } from "@/hooks/useCowShedOrderFunds";
 import { getErrorMessage } from "@/utils/errors";
 
 const REMOVAL_PENDING_NOTICE = "Cancelled on-chain. The swap's status updates within a minute.";
@@ -23,15 +25,22 @@ const FINAL_NOTICE: Partial<Record<string, string>> = {
 };
 
 /**
- * Cancels a live swap through the Safe (`ComposableCoW.remove`). The order's
- * state is read fresh from the server first, since the page's copy can be stale.
+ * `cancel` removes a live swap (`ComposableCoW.remove`) from its owner: the Safe, or the EOA's
+ * CoW Shed. `withdraw` returns sell tokens stranded in a CoW Shed by a swap that never settled.
+ * The order's state is read fresh from the server first, since the page's copy can be stale.
  */
-export function useCancelSwap(order: OrderViewModel | null, marketQuestion?: string) {
+export function useCancelSwap(
+  order: OrderViewModel | null,
+  shedFunds: ReturnType<typeof useCowShedOrderFunds>,
+  marketQuestion?: string
+) {
   const { address } = useAccount();
   const router = useRouter();
   const queryClient = useQueryClient();
   const [signOpen, setSignOpen] = useState(false);
-  const [calls, setCalls] = useState<SafeCall[] | null>(null);
+  const [signing, setSigning] = useState<{ action: "cancel" | "withdraw"; calls: TxCall[] } | null>(
+    null
+  );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -40,16 +49,28 @@ export function useCancelSwap(order: OrderViewModel | null, marketQuestion?: str
 
   const closeSignModal = () => {
     setSignOpen(false);
-    setCalls(null);
+    setSigning(null);
   };
 
   const refreshOrders = () => queryClient.invalidateQueries({ queryKey: ordersQueryKey(address) });
 
-  const applyOutcome = (outcome: CancelOutcome) => {
+  // The refund is re-read right before building the removal: the poller may have just pulled funds.
+  const buildRemoval = async (orderHash: Hex, account: Address): Promise<TxCall[]> => {
+    if (order?.ownerType !== "cowshed") return removeOrderCalls(orderHash);
+    const refund = (await shedFunds.refetch()).data?.refund ?? 0n;
+    return removeOrderCalls(orderHash, { account, sellToken: order.sellToken, refund });
+  };
+
+  const openSigning = async (action: "cancel" | "withdraw", orderHash: Hex) => {
+    if (!address) return;
+    setSigning({ action, calls: await buildRemoval(orderHash, address) });
+    setSignOpen(true);
+  };
+
+  const applyOutcome = async (outcome: CancelOutcome) => {
     switch (outcome.kind) {
       case "remove_on_chain":
-        setCalls(removeOrderCalls(outcome.orderHash));
-        setSignOpen(true);
+        await openSigning("cancel", outcome.orderHash);
         return;
       case "confirming":
         setError(CONFIRMING_ERROR);
@@ -71,7 +92,7 @@ export function useCancelSwap(order: OrderViewModel | null, marketQuestion?: str
       const outcome = planCancel(await getOrderById(order.numericId));
       // Whatever happened, show the server's current state.
       void refreshOrders();
-      applyOutcome(outcome);
+      await applyOutcome(outcome);
     } catch (err) {
       setError(`Couldn't cancel the swap. ${getErrorMessage(err, "Try again in a moment.")}`);
     } finally {
@@ -79,8 +100,25 @@ export function useCancelSwap(order: OrderViewModel | null, marketQuestion?: str
     }
   };
 
+  const withdraw = async () => {
+    if (!order?.orderHash || pending) return;
+    setError(null);
+    try {
+      await openSigning("withdraw", order.orderHash);
+    } catch (err) {
+      setError(
+        `Couldn't prepare the withdrawal. ${getErrorMessage(err, "Try again in a moment.")}`
+      );
+    }
+  };
+
   const onConfirmed = async () => {
     if (!order) return;
+    if (signing?.action === "withdraw") {
+      closeSignModal();
+      void shedFunds.refetch();
+      return;
+    }
     setRemovedOnChain(true);
     const outcome = await finalizeRemoval(order.numericId);
     closeSignModal();
@@ -94,22 +132,26 @@ export function useCancelSwap(order: OrderViewModel | null, marketQuestion?: str
   };
 
   // The market question is what users recognise; the nickname is a fallback while it loads.
-  const summary = useMemo(
+  const cancelSummary = useMemo(
     () =>
       order ? <>Cancel your swap on &ldquo;{marketQuestion ?? order.nickname}&rdquo;</> : null,
     [order, marketQuestion]
   );
 
-  const modalProps = calls && {
-    open: signOpen,
-    onClose: closeSignModal,
-    calls,
-    onConfirmed: () => void onConfirmed(),
-    summary,
-  };
+  const modalProps = order &&
+    signing && {
+      open: signOpen,
+      onClose: closeSignModal,
+      wallet: order.ownerType === "cowshed" ? ("eoa" as const) : ("safe" as const),
+      calls: signing.calls,
+      onConfirmed: () => void onConfirmed(),
+      summary:
+        signing.action === "cancel" ? cancelSummary : <>Withdraw your funds back to your wallet</>,
+    };
 
   return {
     cancel,
+    withdraw,
     pending: pending || removedOnChain,
     error,
     notice,

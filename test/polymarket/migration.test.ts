@@ -76,3 +76,44 @@ test("SQL migration preserves legacy sentinels, isolates protocol buckets and su
     await db.close();
   }
 });
+
+test("the CoW Shed migration turns existing orders into Safe orders and rejects unknown owner types", async () => {
+  const db = new PGlite();
+  const EOA_MIGRATION = "20261128000000_cowshed_eoa_orders";
+  try {
+    const migrations = (await readdir("prisma/migrations"))
+      .filter((name) => /^\d/.test(name))
+      .sort();
+    for (const name of migrations.filter((name) => name < EOA_MIGRATION)) {
+      await db.exec(await readFile(`prisma/migrations/${name}/migration.sql`, "utf8"));
+    }
+    const safe = "0x1111111111111111111111111111111111111111";
+    await db.query(
+      "INSERT INTO polyswap_orders (owner, sell_token, buy_token, sell_amount, min_buy_amount, start_time, end_time) VALUES ($1, $1, $1, 1, 1, now(), now() + interval '1 day')",
+      [safe]
+    );
+    await db.exec(await readFile(`prisma/migrations/${EOA_MIGRATION}/migration.sql`, "utf8"));
+
+    const row = (
+      await db.query<{
+        owner_type: string;
+        account: string;
+        receiver: string;
+        poller_schedule_id: null;
+      }>("SELECT owner_type, account, receiver, poller_schedule_id FROM polyswap_orders")
+    ).rows[0];
+    assert.deepEqual(row, {
+      owner_type: "safe",
+      account: safe,
+      receiver: safe,
+      poller_schedule_id: null,
+    });
+    await assert.rejects(
+      db.query("UPDATE polyswap_orders SET owner_type = 'eoa'"),
+      /valid_owner_type/
+    );
+    await assert.rejects(db.query("UPDATE polyswap_orders SET account = NULL"), /null/);
+  } finally {
+    await db.close();
+  }
+});

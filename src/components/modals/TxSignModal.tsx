@@ -5,11 +5,15 @@ import type { Hash } from "viem";
 import { Button } from "@/components/primitives/Button";
 import { Modal } from "@/components/primitives/Modal";
 import { Icon } from "@/components/icons";
-import { useSafeSignModalFlow } from "@/hooks/useSafeSignModalFlow";
+import { useEoaTxFlow } from "@/hooks/eoa/useEoaTxFlow";
+import { useSafeSignFlow } from "@/hooks/safe/useSafeSignFlow";
+import { useTxSignModalFlow } from "@/hooks/useTxSignModalFlow";
 import { polygonscanTxUrl } from "@/utils/links";
-import type { SafeCall } from "@/client/safe/types";
+import type { TxCall, TxFlow, TxStep } from "@/client/tx";
 
-type SafeSignModalProps = {
+export type WalletKind = "safe" | "eoa";
+
+export type TxSignModalProps = {
   open: boolean;
   onClose: () => void;
   /**
@@ -42,8 +46,48 @@ const TERMINAL_COPY = {
   error: { heading: "Something went wrong" },
 } as const satisfies Record<string, { heading: string; body?: string }>;
 
-export function SafeSignModal({ open, onClose, calls, onConfirmed, summary }: SafeSignModalProps) {
-  const { state, startTransaction } = useSafeSignModalFlow(calls, open);
+const WALLET_COPY = {
+  safe: {
+    review:
+      "This will send a single Safe transaction. You’ll be asked to confirm it in your connected signer.",
+    walletHeading: "Open your Safe wallet",
+    walletBody: "Confirm the transaction in Safe{Wallet} or your connected signer.",
+  },
+  eoa: {
+    review: "You’ll be asked to confirm in your wallet.",
+    walletHeading: "Confirm in your wallet",
+    walletBody: "Confirm the transaction in your wallet.",
+  },
+} as const satisfies Record<WalletKind, Record<string, string>>;
+
+/** " (2/3)" while a wallet that can't batch steps through several transactions. */
+function stepSuffix(step: TxStep | undefined): string {
+  return step ? ` (${step.index}/${step.total})` : "";
+}
+
+export function TxSignModal(props: TxSignModalProps) {
+  return props.wallet === "eoa" ? <EoaTxSignModal {...props} /> : <SafeTxSignModal {...props} />;
+}
+
+function SafeTxSignModal(props: TxSignModalProps) {
+  return <TxSignModalView {...props} flow={useSafeSignFlow()} />;
+}
+
+function EoaTxSignModal(props: TxSignModalProps) {
+  return <TxSignModalView {...props} flow={useEoaTxFlow()} />;
+}
+
+function TxSignModalView({
+  open,
+  onClose,
+  wallet,
+  calls,
+  onConfirmed,
+  summary,
+  flow,
+}: TxSignModalProps & { flow: TxFlow }) {
+  const { state, startTransaction } = useTxSignModalFlow(flow, calls, open);
+  const copy = WALLET_COPY[wallet];
 
   // Hold the latest onConfirmed in a ref so we can fire it exactly once on
   // success without putting it in the deps (which would re-run the effect on
@@ -64,12 +108,19 @@ export function SafeSignModal({ open, onClose, calls, onConfirmed, summary }: Sa
   const renderStep = () => {
     switch (state.phase) {
       case "idle":
-        return <ReviewScreen summary={summary} onClose={onClose} onContinue={sendTransaction} />;
+        return (
+          <ReviewScreen
+            summary={summary}
+            body={copy.review}
+            onClose={onClose}
+            onContinue={sendTransaction}
+          />
+        );
       case "wallet":
         return (
           <PendingScreen
-            heading="Open your Safe wallet"
-            body="Confirm the transaction in Safe{Wallet} or your connected signer."
+            heading={`${copy.walletHeading}${stepSuffix(state.step)}`}
+            body={state.step?.label ?? copy.walletBody}
           />
         );
       case "proposed":
@@ -84,8 +135,11 @@ export function SafeSignModal({ open, onClose, calls, onConfirmed, summary }: Sa
       case "awaitingExecution":
         return (
           <PendingScreen
-            heading="Confirming on chain…"
-            body="Your signature is in. Waiting for the network to include the transaction."
+            heading={`Confirming on chain…${stepSuffix(state.step)}`}
+            body={
+              state.step?.label ??
+              "Your signature is in. Waiting for the network to include the transaction."
+            }
           />
         );
       case "success":
@@ -150,10 +204,12 @@ function ScreenActions({
 
 function ReviewScreen({
   summary,
+  body,
   onClose,
   onContinue,
 }: {
   summary: ReactNode;
+  body: string;
   onClose: () => void;
   onContinue: () => void;
 }) {
@@ -164,10 +220,7 @@ function ReviewScreen({
           {summary}
         </div>
       )}
-      <p className="text-sm text-ink-2">
-        This will send a single Safe transaction. You&rsquo;ll be asked to confirm it in your
-        connected signer.
-      </p>
+      <p className="text-sm text-ink-2">{body}</p>
       <ScreenActions onClose={onClose} onContinue={onContinue} continueLabel="Approve & sign" />
     </div>
   );

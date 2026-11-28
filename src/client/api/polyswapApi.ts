@@ -1,7 +1,11 @@
 import { isRecord } from "@/shared/guards";
-import type { Address, Hex } from "viem";
+import type { Address } from "viem";
 import { type MarketRow } from "@/backend/interfaces/Market";
-import { type PublicPolyswapOrder } from "@/backend/interfaces/PolyswapOrder";
+import type {
+  ApiTxCall,
+  CreateOrderResponse,
+  PublicPolyswapOrder,
+} from "@/backend/interfaces/PolyswapOrder";
 
 // ---------------------------------------------------------------------------
 // PolySwap Order types (consolidated POST /polyswap/orders)
@@ -20,36 +24,12 @@ interface CreatePolyswapOrderRequest {
   owner: Address;
 }
 
-interface PolyswapTxCall {
-  to: Address;
-  data: Hex;
-  value: string;
-}
-
-interface CreatePolyswapOrderResponse {
-  orderId: number;
-  polymarketOrderHash: string;
-  orderHash: string;
-  tx: PolyswapTxCall;
-  batchTx: PolyswapTxCall[];
-  /**
-   * Self-call that installs CoW's ExtensibleFallbackHandler on a fresh Safe.
-   * Null when the Safe already has the right handler (or when the owner is
-   * an EOA / detection failed). When present, prepend to whichever calls are
-   * submitted so the very first order leaves the Safe fully provisioned.
-   */
-  fallbackSetupTx: PolyswapTxCall | null;
-  sellToken: Address;
-  sellAmount: string;
-  vaultRelayer: Address;
-}
-
 interface ApiSuccessEnvelope<T> {
   success: true;
   data: T;
 }
 
-function isPolyswapTxCall(value: unknown): value is PolyswapTxCall {
+function isApiTxCall(value: unknown): value is ApiTxCall {
   return (
     isRecord(value) &&
     typeof value.to === "string" &&
@@ -58,24 +38,39 @@ function isPolyswapTxCall(value: unknown): value is PolyswapTxCall {
   );
 }
 
-function isCreateOrderSuccess(
-  json: unknown
-): json is ApiSuccessEnvelope<CreatePolyswapOrderResponse> {
-  if (!isRecord(json)) return false;
-  if (json.success !== true) return false;
-  if (!isRecord(json.data)) return false;
+function hasOrderTxs(d: Record<string, unknown>): boolean {
+  switch (d.kind) {
+    case "safe":
+      return (
+        isApiTxCall(d.tx) &&
+        Array.isArray(d.batchTx) &&
+        d.batchTx.every(isApiTxCall) &&
+        (d.fallbackSetupTx === null || isApiTxCall(d.fallbackSetupTx)) &&
+        typeof d.vaultRelayer === "string"
+      );
+    case "cowshed":
+      return (
+        typeof d.shed === "string" &&
+        typeof d.shedDeployed === "boolean" &&
+        typeof d.poller === "string" &&
+        (d.approvalTx === null || isApiTxCall(d.approvalTx)) &&
+        isApiTxCall(d.setupTx)
+      );
+    default:
+      return false;
+  }
+}
+
+function isCreateOrderSuccess(json: unknown): json is ApiSuccessEnvelope<CreateOrderResponse> {
+  if (!isSuccessEnvelope(json) || !isRecord(json.data)) return false;
   const d = json.data;
   return (
     typeof d.orderId === "number" &&
     typeof d.polymarketOrderHash === "string" &&
     typeof d.orderHash === "string" &&
-    isPolyswapTxCall(d.tx) &&
-    Array.isArray(d.batchTx) &&
-    d.batchTx.every(isPolyswapTxCall) &&
-    (d.fallbackSetupTx === null || isPolyswapTxCall(d.fallbackSetupTx)) &&
     typeof d.sellToken === "string" &&
     typeof d.sellAmount === "string" &&
-    typeof d.vaultRelayer === "string"
+    hasOrderTxs(d)
   );
 }
 
@@ -147,7 +142,7 @@ export async function getMarketsByIdentifiers(
 
 export async function createPolyswapOrder(
   body: CreatePolyswapOrderRequest
-): Promise<CreatePolyswapOrderResponse> {
+): Promise<CreateOrderResponse> {
   const response = await fetch(`${API_BASE}/polyswap/orders`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -156,13 +151,14 @@ export async function createPolyswapOrder(
   return (await readApiResponse(response, isCreateOrderSuccess)).data;
 }
 
-export async function getOrdersByOwner(
-  ownerAddress: string,
+/** Orders created by a connected wallet (a Safe, or an EOA trading through its CoW Shed). */
+export async function getOrdersByAccount(
+  account: string,
   limit: number = 100,
   offset: number = 0
 ): Promise<PublicPolyswapOrder[]> {
   const params = new URLSearchParams({ limit: limit.toString(), offset: offset.toString() });
-  const response = await fetch(`${API_BASE}/polyswap/orders/${ownerAddress}?${params}`);
+  const response = await fetch(`${API_BASE}/polyswap/orders/${account}?${params}`);
   return (await readApiResponse(response, isOrdersEnvelope)).data;
 }
 

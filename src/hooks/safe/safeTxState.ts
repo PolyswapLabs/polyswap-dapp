@@ -1,5 +1,6 @@
 import type { Hash } from "viem";
 import type { SafeMultisigTxResponse, SafeTxStatus } from "@/client/safe/types";
+import { toFailurePhase as toTxFailurePhase } from "@/client/tx";
 
 const PENDING_TX_MAX_AGE_MS = 60 * 60 * 1000;
 const SAFE_TX_HASH_PATTERN = /^0x[0-9a-fA-F]{64}$/;
@@ -33,11 +34,7 @@ type MultisigTxProgress = Pick<
 >;
 
 export function toFailurePhase(err: unknown): SafeSignPhase {
-  const { code, message } = err as { code?: unknown; message?: string };
-  if (code === 4001 || code === "ACTION_REJECTED") {
-    return { phase: "rejected", message: "You rejected the request in Safe" };
-  }
-  return { phase: "error", message: message ?? "Unknown error" };
+  return toTxFailurePhase(err, "You rejected the request in Safe");
 }
 
 function parsePendingSafeTx(raw: string): PendingSafeTx | null {

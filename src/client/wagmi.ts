@@ -2,7 +2,7 @@
 
 import { createConfig } from "wagmi";
 import { polygon } from "wagmi/chains";
-import { safe, walletConnect } from "wagmi/connectors";
+import { injected, safe, walletConnect } from "wagmi/connectors";
 import { resilientHttp } from "@/shared/rpc/resilientHttp";
 
 const projectId = process.env.NEXT_PUBLIC_WC_PROJECT_ID;

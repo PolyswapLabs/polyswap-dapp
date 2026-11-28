@@ -21,6 +21,10 @@ const ADDRESS = "0x1111111111111111111111111111111111111111";
 const liveOrder = {
   id: 1,
   owner: ADDRESS,
+  owner_type: "safe",
+  account: ADDRESS,
+  receiver: ADDRESS,
+  poller_schedule_id: null,
   handler: ADDRESS,
   salt: `0x${"11".repeat(32)}`,
   sell_token: ADDRESS,

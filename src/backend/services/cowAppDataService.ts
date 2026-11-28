@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { zeroHash, bytesToHex, keccak256, toBytes, type Hex } from "viem";
 import { createLogger } from "../logger";
-import type { CowHook } from "@/lib/cowShed";
+import type { CowHook } from "@/shared/cowShed";
 
 const log = createLogger("cow-app-data");
 
@@ -38,7 +38,7 @@ export interface CowAppDataOptions {
   environment?: string;
   nonce?: Hex;
   timeoutMs?: number;
-  /** Pre-hooks solvers must execute before settling the order. */
+  /** Hooks solvers must execute before settling the order. */
   preHooks?: CowHook[];
 }
 
@@ -180,7 +180,7 @@ export function createCowAppData(options: CowAppDataOptions = {}): CowAppData {
     version: APP_DATA_VERSION,
     appCode: options.appCode?.trim() || DEFAULT_APP_CODE,
     environment: options.environment?.trim() || configuredEnvironment(),
-    metadata: {},
+    metadata: options.preHooks?.length ? { hooks: { pre: options.preHooks } } : {},
     polyswap: {
       version: POLYSWAP_METADATA_VERSION,
       nonce,
@@ -214,11 +214,14 @@ export async function registerAndConfirmCowAppData(
   await confirmAppData(url, appData, timeoutMs);
 }
 
-/** Create, register, and confirm a unique AppData. Throws on any failure. */
-async function createRegisteredCowAppData(options: CowAppDataOptions = {}): Promise<CowAppData> {
+/** Create, register, and confirm a unique AppData and return its hash. Throws on any failure. */
+export async function createRegisteredCowAppDataHash(
+  options: CowAppDataOptions = {}
+): Promise<Hex> {
   const appData = createCowAppData(options);
   await registerAndConfirmCowAppData(appData, options);
-  return appData;
+  log.info(`registered and confirmed AppData ${appData.appDataHash}`);
+  return appData.appDataHash;
 }
 
 /**
@@ -227,9 +230,7 @@ async function createRegisteredCowAppData(options: CowAppDataOptions = {}): Prom
  */
 export async function createCowAppDataHashOrDefault(options: CowAppDataOptions = {}): Promise<Hex> {
   try {
-    const appData = await createRegisteredCowAppData(options);
-    log.info(`registered and confirmed AppData ${appData.appDataHash}`);
-    return appData.appDataHash;
+    return await createRegisteredCowAppDataHash(options);
   } catch (error) {
     const fallback = configuredDefaultAppData();
     log.warn(`could not register and confirm a unique AppData; using default ${fallback}`, error);

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Tag } from "@/components/primitives/Tag";
 
-const LAST_UPDATED = { iso: "2026-11-27", label: "27 November 2026" };
+const LAST_UPDATED = { iso: "2026-11-28", label: "28 November 2026" };
 
 const SITE = "polyswap.lucasl.dev";
 const REPO_URL = "https://github.com/PolyswapLabs/polyswap-dapp";
@@ -47,7 +47,7 @@ const SUMMARY: React.ReactNode[] = [
   </>,
   <>
     It is a <strong className="font-semibold text-ink">non-custodial</strong> interface. Your tokens
-    stay in your Safe until a swap settles. We never hold your funds or your keys.
+    stay in your wallet until a swap settles. We never hold your funds or your keys.
   </>,
   <>
     Polyswap is a personal project run by two individuals, Lucas Leclerc and Baptiste Florentin. It
@@ -170,10 +170,18 @@ export function TermsView() {
               </P>
               <List>
                 <li>
-                  When you create an order, your Safe signs a transaction that creates a conditional
-                  order on CoW Protocol&rsquo;s ComposableCoW contract. If needed, the same
-                  transaction approves the sell token and installs CoW Protocol&rsquo;s
-                  ExtensibleFallbackHandler on your Safe.
+                  <Term>With a Safe.</Term> When you create an order, your Safe signs a transaction
+                  that creates a conditional order on CoW Protocol&rsquo;s ComposableCoW contract.
+                  If needed, the same transaction approves the sell token and installs CoW
+                  Protocol&rsquo;s ExtensibleFallbackHandler on your Safe.
+                </li>
+                <li>
+                  <Term>With a regular wallet.</Term> The order is created by your CoW Shed, a
+                  personal proxy contract that only your wallet controls. Your first order deploys
+                  it. Your wallet approves CoW Protocol&rsquo;s ComposableCowPoller to spend the
+                  sell token, and your sell tokens stay in your wallet. When the swap settles, the
+                  poller moves exactly the sell amount into your CoW Shed, and the bought tokens go
+                  straight to your wallet.
                 </li>
                 <li>
                   To detect your threshold, we place a small buy limit order on Polymarket at your
@@ -193,8 +201,10 @@ export function TermsView() {
                 </li>
               </List>
               <P>
-                We do not execute swaps, hold or manage your assets, or create accounts. Only Safe
-                accounts are supported, through the Safe App or WalletConnect.
+                We do not execute swaps, hold or manage your assets, or create accounts. Safe
+                accounts are supported through the Safe App or WalletConnect. Where the Interface
+                offers it, regular wallets (browser wallets or WalletConnect) are supported too.
+                Other smart accounts are not.
               </P>
             </Section>
 
@@ -210,8 +220,9 @@ export function TermsView() {
                   altogether.
                 </li>
                 <li>
-                  Orders already created stay on-chain. You can always cancel one from your Safe by
-                  calling <Code>ComposableCoW.remove()</Code>, even if the Interface is down.
+                  Orders already created stay on-chain. You can always cancel one by calling{" "}
+                  <Code>ComposableCoW.remove()</Code> from your Safe, or through your CoW Shed for a
+                  regular wallet, even if the Interface is down.
                 </li>
                 <li>
                   Trigger orders depend on our backend and our Polymarket wallet. If we pause or
@@ -294,7 +305,7 @@ export function TermsView() {
                 </li>
                 <li>
                   You pay the Polygon network gas for creating and cancelling orders, from your
-                  Safe.
+                  wallet. With a regular wallet, the first order also pays to deploy your CoW Shed.
                 </li>
                 <li>CoW Protocol fees apply when a swap settles. CoW DAO sets them, not us.</li>
                 <li>
@@ -330,11 +341,13 @@ export function TermsView() {
               <List>
                 <li>
                   Keep your keys, seed phrases and Safe signers secure. Nobody can recover them for
-                  you, and we will never ask for them.
+                  you, and we will never ask for them. Your CoW Shed is controlled by your wallet,
+                  so losing the wallet also means losing access to it.
                 </li>
                 <li>
-                  Review every Safe transaction before you sign it: the token approval, the fallback
-                  handler, and the order parameters.
+                  Review every transaction before you sign it: the token approval, the fallback
+                  handler on a Safe, the CoW Shed setup on a regular wallet, and the order
+                  parameters.
                 </li>
                 <li>Use the Interface only for lawful purposes.</li>
                 <li>
@@ -351,9 +364,9 @@ export function TermsView() {
                   cannot change or delete them.
                 </li>
                 <li>
-                  <Term>Order data.</Term> To run the service, we store your Safe address, your
-                  order parameters, their status, the related transaction hashes and the linked
-                  trigger order in our database.
+                  <Term>Order data.</Term> To run the service, we store your wallet address (and
+                  your CoW Shed address for a regular wallet), your order parameters, their status,
+                  the related transaction hashes and the linked trigger order in our database.
                 </li>
                 <li>
                   <Term>Analytics.</Term> In production, we use PostHog for product analytics. It
@@ -382,9 +395,10 @@ export function TermsView() {
               <P>
                 The Interface relies on services we do not control, each with its own terms:
                 Polymarket (market data and trigger orders), CoW Protocol and CoW DAO (conditional
-                orders, watch tower, solvers and settlement), Safe (smart accounts), Polygon (the
-                network), WalletConnect, RPC providers, CoW Protocol token lists, PostHog, Sentry
-                and our database host.
+                orders, watch tower, solvers and settlement), CoW Shed and the ComposableCowPoller
+                (orders from regular wallets), Safe (smart accounts), Polygon (the network),
+                WalletConnect, RPC providers, CoW Protocol token lists, PostHog, Sentry and our
+                database host.
               </P>
               <P>
                 Polyswap is not affiliated with, endorsed by, or sponsored by Polymarket, CoW DAO,
@@ -471,11 +485,15 @@ const RISKS: { title: string; body: string }[] = [
   },
   {
     title: "Smart contract risk",
-    body: "The Polyswap handler, ComposableCoW, CoW Protocol's settlement contracts, Safe and token contracts can contain bugs or be exploited.",
+    body: "The Polyswap handler, ComposableCoW, CoW Protocol's settlement contracts, CoW Shed, the ComposableCowPoller, Safe and token contracts can contain bugs or be exploited.",
   },
   {
     title: "Approval risk",
-    body: "Creating an order can grant CoW Protocol's Vault Relayer an unlimited allowance on your sell token. The allowance stays after you cancel or an order expires. Revoke it yourself if you no longer want it.",
+    body: "Creating an order can grant an unlimited allowance on your sell token: to CoW Protocol's Vault Relayer from a Safe, or to the ComposableCowPoller from a regular wallet (your CoW Shed also grants one to the Vault Relayer). The allowance stays after you cancel or an order expires. Revoke it yourself if you no longer want it.",
+  },
+  {
+    title: "Regular wallet funding risk",
+    body: "With a regular wallet, the sell amount is only taken from your wallet when the swap settles. If your balance or your allowance to the ComposableCowPoller drops below the sell amount, the swap cannot settle. If tokens were moved into your CoW Shed for a swap that did not settle, they stay there until you cancel the order or withdraw them.",
   },
   {
     title: "Safe configuration risk",
@@ -483,7 +501,7 @@ const RISKS: { title: string; body: string }[] = [
   },
   {
     title: "Cancellation timing risk",
-    body: "A cancellation takes effect only once your Safe transaction executes on-chain. If your Safe needs several signers, it takes effect only once enough of them sign. An order can settle before that.",
+    body: "A cancellation takes effect only once your transaction executes on-chain. If your Safe needs several signers, it takes effect only once enough of them sign. An order can settle before that.",
   },
   {
     title: "Infrastructure risk",

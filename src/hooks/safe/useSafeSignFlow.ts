@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSendCalls, useSendTransaction } from "wagmi";
 import type { Hash } from "viem";
-import { useSafeAccount } from "./useSafeAccount";
+import { useWalletAccount } from "@/hooks/useWalletAccount";
 import { useSafeTransaction } from "./useSafeTransaction";
 import {
   readPendingSafeTx,
@@ -13,19 +13,19 @@ import {
   type SafeTxKind,
 } from "./safeTxState";
 import { encodeMultiSend } from "@/client/safe/multiSend";
-import type { SafeCall } from "@/client/safe/types";
+import type { TxCall, TxFlow } from "@/client/tx";
 
 const STORAGE_KEY_PREFIX = "polyswap.pendingSafeTx";
 
-export function useSafeSignFlow() {
-  const { safeAddress, supports5792, isReady } = useSafeAccount();
+export function useSafeSignFlow(): TxFlow {
+  const { address: safeAddress, supports5792, isReady } = useWalletAccount();
   const [state, setState] = useState<SafeSignPhase>({ phase: "idle" });
 
   // Tracks which send path was used so the persistence effect can write the
   // correct kind discriminant. A ref avoids rippling changes into SafeSignPhase.
   const sentViaRef = useRef<SafeTxKind | null>(null);
   // Wallet requests must be strictly serial. This also protects callers other
-  // than SafeSignModal from double clicks or concurrent send() calls.
+  // than TxSignModal from double clicks or concurrent send() calls.
   const sendingRef = useRef(false);
 
   const storageKey: string | null = safeAddress
@@ -36,7 +36,7 @@ export function useSafeSignFlow() {
   const { sendTransactionAsync } = useSendTransaction();
 
   const submitSafeCalls = useCallback(
-    async (calls: SafeCall[]): Promise<{ safeTxHash: Hash; kind: SafeTxKind }> => {
+    async (calls: TxCall[]): Promise<{ safeTxHash: Hash; kind: SafeTxKind }> => {
       if (supports5792) {
         const { id } = await sendCallsAsync({
           calls: calls.map(({ to, data, value }) => ({ to, data, value })),

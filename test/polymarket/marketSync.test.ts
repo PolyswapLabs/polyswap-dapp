@@ -352,11 +352,13 @@ test("the search sweep covers every null row across batches and stops on rows it
   assert.equal(await marketRepository.refreshMissingSearchVectors(2), 1);
 });
 
-test("orders can only be listed for a given owner", async () => {
+test("orders can only be listed for a given account", async () => {
   const owner = "0x1111111111111111111111111111111111111111";
   await prisma.polyswapOrder.create({
     data: {
       owner,
+      account: owner,
+      receiver: owner,
       sellToken: owner,
       buyToken: owner,
       sellAmount: "1",
@@ -366,8 +368,8 @@ test("orders can only be listed for a given owner", async () => {
     },
   });
 
-  assert.equal((await orderRepository.getPolyswapOrdersByOwner(owner)).length, 1);
-  assert.deepEqual(await orderRepository.getPolyswapOrdersByOwner(""), []);
+  assert.equal((await orderRepository.getPolyswapOrdersByAccount(owner)).length, 1);
+  assert.deepEqual(await orderRepository.getPolyswapOrdersByAccount(""), []);
 });
 
 test("updating the status of a deleted order reports false instead of failing", async () => {

@@ -4,9 +4,8 @@ import { useCallback, useRef, useState } from "react";
 import { useConfig, useSendCalls, useSendTransaction } from "wagmi";
 import { waitForCallsStatus, waitForTransactionReceipt } from "wagmi/actions";
 import { polygon } from "wagmi/chains";
-import { useSafeAccount } from "@/hooks/safe/useSafeAccount";
-import { isUserRejection } from "@/lib/errorMessage";
-import type { TxCall, TxFlow, TxFlowPhase } from "@/services/tx";
+import { useWalletAccount } from "@/hooks/useWalletAccount";
+import { toFailurePhase, type TxCall, type TxFlow, type TxFlowPhase } from "@/client/tx";
 
 const CONFIRMATION_TIMEOUT_MS = 5 * 60 * 1000;
 
@@ -17,7 +16,7 @@ const CONFIRMATION_TIMEOUT_MS = 5 * 60 * 1000;
  */
 export function useEoaTxFlow(): TxFlow {
   const config = useConfig();
-  const { supports5792 } = useSafeAccount();
+  const { supports5792 } = useWalletAccount();
   const { sendCallsAsync } = useSendCalls();
   const { sendTransactionAsync } = useSendTransaction();
   const [state, setState] = useState<TxFlowPhase>({ phase: "idle" });
@@ -25,64 +24,69 @@ export function useEoaTxFlow(): TxFlow {
   const sendingRef = useRef(false);
   const minedRef = useRef(0);
 
+  const sendBatch = useCallback(
+    async (calls: TxCall[]) => {
+      setState({ phase: "wallet" });
+      const { id } = await sendCallsAsync({
+        chainId: polygon.id,
+        calls: calls.map(({ to, data, value }) => ({ to, data, value })),
+      });
+      setState({ phase: "awaitingExecution" });
+      const { status, receipts } = await waitForCallsStatus(config, {
+        id,
+        timeout: CONFIRMATION_TIMEOUT_MS,
+      });
+      const onChainHash = receipts?.at(-1)?.transactionHash;
+      if (!onChainHash) {
+        setState({ phase: "error", message: "The wallet did not execute the transaction." });
+      } else if (status === "success") {
+        minedRef.current += calls.length;
+        setState({ phase: "success", onChainHash });
+      } else {
+        setState({ phase: "reverted", onChainHash });
+      }
+    },
+    [config, sendCallsAsync]
+  );
+
+  const sendOneByOne = useCallback(
+    async (calls: TxCall[]) => {
+      for (const [i, { to, data, value, label }] of calls.entries()) {
+        if (i < minedRef.current) continue;
+        const step = calls.length > 1 ? { index: i + 1, total: calls.length, label } : undefined;
+        setState({ phase: "wallet", step });
+        const hash = await sendTransactionAsync({ chainId: polygon.id, to, data, value });
+        setState({ phase: "awaitingExecution", step });
+        const receipt = await waitForTransactionReceipt(config, {
+          chainId: polygon.id,
+          hash,
+          timeout: CONFIRMATION_TIMEOUT_MS,
+        });
+        if (receipt.status !== "success") {
+          setState({ phase: "reverted", onChainHash: hash });
+          return;
+        }
+        minedRef.current = i + 1;
+        if (minedRef.current === calls.length) setState({ phase: "success", onChainHash: hash });
+      }
+    },
+    [config, sendTransactionAsync]
+  );
+
   const send = useCallback(
     async (calls: TxCall[]) => {
       if (sendingRef.current) return;
       sendingRef.current = true;
       try {
         const pending = calls.slice(minedRef.current);
-        if (supports5792 && pending.length > 1) {
-          setState({ phase: "wallet" });
-          const { id } = await sendCallsAsync({
-            chainId: polygon.id,
-            calls: pending.map(({ to, data, value }) => ({ to, data, value })),
-          });
-          setState({ phase: "awaitingExecution" });
-          const { status, receipts } = await waitForCallsStatus(config, {
-            id,
-            timeout: CONFIRMATION_TIMEOUT_MS,
-          });
-          const onChainHash = receipts?.at(-1)?.transactionHash;
-          if (!onChainHash) {
-            setState({ phase: "error", message: "The wallet did not execute the transaction." });
-          } else if (status === "success") {
-            minedRef.current = calls.length;
-            setState({ phase: "success", onChainHash });
-          } else {
-            setState({ phase: "reverted", onChainHash });
-          }
-          return;
-        }
-
-        for (const [i, { to, data, value, label }] of calls.entries()) {
-          if (i < minedRef.current) continue;
-          const step = calls.length > 1 ? { index: i + 1, total: calls.length, label } : undefined;
-          setState({ phase: "wallet", step });
-          const hash = await sendTransactionAsync({ chainId: polygon.id, to, data, value });
-          setState({ phase: "awaitingExecution", step });
-          const receipt = await waitForTransactionReceipt(config, {
-            chainId: polygon.id,
-            hash,
-            timeout: CONFIRMATION_TIMEOUT_MS,
-          });
-          if (receipt.status !== "success") {
-            setState({ phase: "reverted", onChainHash: hash });
-            return;
-          }
-          minedRef.current = i + 1;
-          if (minedRef.current === calls.length) setState({ phase: "success", onChainHash: hash });
-        }
+        await (supports5792 && pending.length > 1 ? sendBatch(pending) : sendOneByOne(calls));
       } catch (e) {
-        setState(
-          isUserRejection(e)
-            ? { phase: "rejected", message: "You rejected the request in your wallet" }
-            : { phase: "error", message: e instanceof Error ? e.message : "Unknown error" }
-        );
+        setState(toFailurePhase(e, "You rejected the request in your wallet"));
       } finally {
         sendingRef.current = false;
       }
     },
-    [config, supports5792, sendCallsAsync, sendTransactionAsync]
+    [supports5792, sendBatch, sendOneByOne]
   );
 
   const reset = useCallback(() => {

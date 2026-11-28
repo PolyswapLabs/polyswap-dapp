@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { getOrdersByOwner, readApiResponse } from "../../src/client/api/polyswapApi";
+import { test, type TestContext } from "node:test";
+import {
+  createPolyswapOrder,
+  getOrdersByAccount,
+  readApiResponse,
+} from "../../src/client/api/polyswapApi";
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const hasSuccess = (value: unknown): value is { success: true } =>
@@ -32,10 +36,62 @@ test("a 200 response reporting failure is not treated as an empty order list", a
   t.mock.method(globalThis, "fetch", async () =>
     json({ success: false, message: "Lookup failed" })
   );
-  await assert.rejects(getOrdersByOwner("0xabc"), /Lookup failed/);
+  await assert.rejects(getOrdersByAccount("0xabc"), /Lookup failed/);
 });
 
 test("the owner's orders are returned", async (t) => {
   t.mock.method(globalThis, "fetch", async () => json({ success: true, data: [{ id: 1 }] }));
-  assert.deepEqual(await getOrdersByOwner("0xabc"), [{ id: 1 }]);
+  assert.deepEqual(await getOrdersByAccount("0xabc"), [{ id: 1 }]);
 });
+
+const apiTx = { to: "0x1111111111111111111111111111111111111111", data: "0x12", value: "0" };
+const orderBase = {
+  orderId: 1,
+  polymarketOrderHash: `0x${"aa".repeat(32)}`,
+  orderHash: `0x${"bb".repeat(32)}`,
+  sellToken: "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174",
+  sellAmount: "1000000",
+};
+const cowShedOrder = {
+  ...orderBase,
+  kind: "cowshed",
+  shed: "0x49c42Cd9f2D5C46844D499aB8eccAaa594312A0a",
+  shedDeployed: false,
+  poller: "0xd8088f0d57dB91AC6404FB3a9723A890100a6bB3",
+  approvalTx: apiTx,
+  setupTx: apiTx,
+};
+const safeOrder = {
+  ...orderBase,
+  kind: "safe",
+  tx: apiTx,
+  batchTx: [apiTx, apiTx],
+  fallbackSetupTx: null,
+  vaultRelayer: "0xC92E8bdf79f0507f65a392b0ab4667716BFE0110",
+};
+
+function createOrderReturning(t: TestContext, data: unknown) {
+  t.mock.method(globalThis, "fetch", async () => json({ success: true, data }));
+  return createPolyswapOrder({} as never);
+}
+
+for (const [name, data] of [
+  ["a Safe order", safeOrder],
+  ["a CoW Shed order", cowShedOrder],
+  ["a CoW Shed order without approval", { ...cowShedOrder, approvalTx: null }],
+] as const) {
+  test(`the create-order response accepts ${name}`, async (t) => {
+    assert.deepEqual(await createOrderReturning(t, data), data);
+  });
+}
+
+for (const [name, data] of [
+  ["a CoW Shed order without setupTx", { ...cowShedOrder, setupTx: undefined }],
+  ["a CoW Shed order without shed", { ...cowShedOrder, shed: undefined }],
+  ["an order without kind", { ...safeOrder, kind: undefined }],
+  ["a Safe order without tx", { ...safeOrder, tx: undefined }],
+] as const) {
+  test(`the create-order response rejects ${name}`, async (t) => {
+    await assert.rejects(createOrderReturning(t, data), /Invalid API response/);
+  });
+}

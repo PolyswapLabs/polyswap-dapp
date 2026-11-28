@@ -2,7 +2,7 @@ import { parseAbi, type Address, type Hex, type PublicClient } from "viem";
 
 /**
  * - `safe`: the account owns its orders (ExtensibleFallbackHandler flow).
- * - `eoa`: orders are owned by the account's CoW Shed (see `src/lib/cowShed.ts`).
+ * - `eoa`: orders are owned by the account's CoW Shed (see `src/shared/cowShed.ts`).
  * - `unsupported`: any other smart account.
  */
 export type AccountKind = "safe" | "eoa" | "unsupported";

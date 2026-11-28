@@ -11,7 +11,13 @@ const { POST } = await import("../../src/app/api/polyswap/orders/id/[id]/notify-
 
 const OWNER = "0x1111111111111111111111111111111111111111";
 const ORDER_HASH = `0x${"ab".repeat(32)}`;
-const liveOrder = { id: 7, owner: OWNER, status: "live", order_hash: ORDER_HASH };
+const liveOrder = {
+  id: 7,
+  owner: OWNER,
+  account: OWNER,
+  status: "live",
+  order_hash: ORDER_HASH,
+};
 
 // The Safe may take far longer than any signing window to execute remove(), so the
 // route must not depend on a signature: the on-chain read is the authorisation.

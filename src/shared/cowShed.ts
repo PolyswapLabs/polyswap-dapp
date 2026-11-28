@@ -13,6 +13,7 @@ import {
   type Hex,
   type PublicClient,
 } from "viem";
+import { COMPOSABLE_COW } from "@/shared/contracts";
 
 /**
  * EOA orders follow CoW Swap's TWAP-for-EOA design: the order is owned by the
@@ -207,13 +208,12 @@ export function pollFundsHook(scheduleId: Hex): CowHook {
  * sell amount into the shed, returning those funds to the account.
  */
 export function shedRemoveOrderCalls(
-  composableCow: Address,
   orderHash: Hex,
   refund?: { token: Address; to: Address; amount: bigint }
 ): ShedCall[] {
   const calls = [
     shedCall(
-      composableCow,
+      COMPOSABLE_COW,
       encodeFunctionData({ abi: composableCowRemoveAbi, functionName: "remove", args: [orderHash] })
     ),
   ];
@@ -230,4 +230,45 @@ export function shedRemoveOrderCalls(
     );
   }
   return calls;
+}
+
+/** What the poller still needs before a CoW Shed order can settle. */
+export interface CowShedFundingSource {
+  pollerScheduleId: Hex;
+  orderUid: string;
+  sellToken: Address;
+  /** The funder: the EOA behind the shed. */
+  account: Address;
+}
+
+/** Multicall reads: [funded, account balance, account → poller allowance]. */
+export function cowShedFundingReads({
+  pollerScheduleId,
+  orderUid,
+  sellToken,
+  account,
+}: CowShedFundingSource) {
+  return [
+    {
+      address: COMPOSABLE_COW_POLLER,
+      abi: composableCowPollerAbi,
+      functionName: "funded",
+      args: [pollerScheduleId, orderDigestFromUid(orderUid)],
+    },
+    { address: sellToken, abi: erc20Abi, functionName: "balanceOf", args: [account] },
+    {
+      address: sellToken,
+      abi: erc20Abi,
+      functionName: "allowance",
+      args: [account, COMPOSABLE_COW_POLLER],
+    },
+  ] as const;
+}
+
+/** True when the order isn't funded yet and the account's balance or allowance can't cover it. */
+export function hasFundingShortfall(
+  [funded, balance, allowance]: readonly [boolean, bigint, bigint],
+  sellAmount: bigint
+): boolean {
+  return !funded && (balance < allowance ? balance : allowance) < sellAmount;
 }

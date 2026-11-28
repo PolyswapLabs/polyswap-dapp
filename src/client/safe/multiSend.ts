@@ -1,5 +1,5 @@
 import { concatHex, encodeFunctionData, numberToHex, size, type Address, type Hex } from "viem";
-import type { TxCall } from "@/services/tx";
+import type { TxCall } from "@/client/tx";
 
 /**
  * Polygon `MultiSendCallOnly` — the variant that disallows DELEGATECALL inside

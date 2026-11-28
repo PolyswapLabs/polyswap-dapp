@@ -6,6 +6,7 @@ import {
   createCowAppDataHashOrDefault,
   registerAndConfirmCowAppData,
 } from "../../src/backend/services/cowAppDataService";
+import { pollFundsHook } from "../../src/shared/cowShed";
 
 const NONCE = `0x${"11".repeat(32)}` as Hex;
 const OTHER_HASH = `0x${"22".repeat(32)}`;
@@ -89,4 +90,22 @@ test("an unconfirmed registration falls back to the default AppData", async (t) 
     if (previous !== undefined) process.env.APP_DATA = previous;
   });
   assert.equal(await createCowAppDataHashOrDefault(options), `0x${"00".repeat(32)}`);
+});
+
+test("pre-hooks are embedded in the CoW metadata.hooks schema", () => {
+  const hook = pollFundsHook(`0x${"ab".repeat(32)}`);
+  const hooked = createCowAppData({ nonce: NONCE, environment: "test", preHooks: [hook] });
+
+  assert.deepEqual(hooked.document.metadata, { hooks: { pre: [hook] } });
+  assert.deepEqual(JSON.parse(hooked.fullAppData).metadata.hooks.pre[0], {
+    target: hook.target,
+    callData: hook.callData,
+    gasLimit: "350000",
+  });
+  assert.equal(hooked.appDataHash, keccak256(toBytes(hooked.fullAppData)));
+});
+
+test("AppData without hooks keeps empty metadata", () => {
+  assert.deepEqual(createCowAppData({ nonce: NONCE }).document.metadata, {});
+  assert.deepEqual(createCowAppData({ nonce: NONCE, preHooks: [] }).document.metadata, {});
 });
