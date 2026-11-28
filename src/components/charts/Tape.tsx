@@ -12,6 +12,7 @@ import {
   type ChartFrame,
   type ChartPoint,
 } from "@/client/chart";
+import { useElementWidth } from "@/hooks/useElementWidth";
 import { cn } from "@/utils/cn";
 import { formatDate } from "@/utils/format";
 import type { Side } from "@/shared/markets/categories";
@@ -23,6 +24,10 @@ interface TapeProps {
   /** Hide the dashed threshold line (still uses `threshold` for downstream callers if drawn). */
   showThreshold?: boolean;
   side?: Side;
+  /**
+   * Fallback drawing width, used until the rendered width is measured (and on the server).
+   * The chart then draws at its real width, so CSS sizing (e.g. `w-full`) never stretches it.
+   */
   width?: number;
   height?: number;
   className?: string;
@@ -69,12 +74,16 @@ export function Tape({
   const clipId = useId();
   const [hover, setHover] = useState<number | null>(null);
   const [markerHover, setMarkerHover] = useState(false);
+  // Drawing in the element's real pixel width keeps strokes, dots and tooltip text undistorted
+  // whatever width CSS gives the chart.
+  const [svgRef, measuredWidth] = useElementWidth<SVGSVGElement>();
 
   if (data.length < 2) {
     return null;
   }
 
-  const frame: ChartFrame = { width, height, padX: PAD_X, padY: PAD_Y };
+  const chartWidth = measuredWidth ?? width;
+  const frame: ChartFrame = { width: chartWidth, height, padX: PAD_X, padY: PAD_Y };
   const points = buildPoints(data, frame);
   const pathD = linePath(points);
 
@@ -87,7 +96,7 @@ export function Tape({
   const onMouseMove = (e: ReactMouseEvent<SVGSVGElement>) => {
     if (!interactive) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const x = ((e.clientX - rect.left) / rect.width) * width;
+    const x = ((e.clientX - rect.left) / rect.width) * chartWidth;
     setHover(indexAtX(x, frame, data.length));
   };
   const onMouseLeave = () => {
@@ -106,9 +115,10 @@ export function Tape({
 
   return (
     <svg
-      width={width}
+      ref={svgRef}
+      width={chartWidth}
       height={height}
-      viewBox={`0 0 ${width} ${height}`}
+      viewBox={`0 0 ${chartWidth} ${height}`}
       className={cn(animate && "tape-anim", className)}
       preserveAspectRatio="none"
       aria-hidden
@@ -120,7 +130,7 @@ export function Tape({
     >
       <defs>
         <clipPath id={clipId}>
-          <rect x="0" y="0" width={width} height={height} />
+          <rect x="0" y="0" width={chartWidth} height={height} />
         </clipPath>
       </defs>
       <g clipPath={`url(#${clipId})`}>
@@ -129,7 +139,7 @@ export function Tape({
           <line
             x1={PAD_X}
             y1={thresholdY}
-            x2={width - PAD_X}
+            x2={chartWidth - PAD_X}
             y2={thresholdY}
             stroke="var(--color-accent)"
             strokeWidth="1.2"
@@ -143,7 +153,7 @@ export function Tape({
           strokeWidth="1.6"
           pathLength={animate ? 1 : undefined}
         />
-        <circle cx={width - PAD_X} cy={lastY} r="2.5" fill={stroke} />
+        <circle cx={chartWidth - PAD_X} cy={lastY} r="2.5" fill={stroke} />
 
         {hoverPoint && hoverValue !== null && !markerHover && (
           <HoverOverlay
@@ -164,7 +174,7 @@ export function Tape({
           x={executedPoint[0]}
           y={executedPoint[1]}
           date={new Date(executedAt * 1000)}
-          chartWidth={width}
+          chartWidth={chartWidth}
           chartTop={PAD_Y}
           chartBottom={height - PAD_Y}
           hovered={markerHover}
