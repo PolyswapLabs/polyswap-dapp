@@ -28,7 +28,7 @@
     "pusd": "tsx script/wrapUnwrapPUSD.ts",
     "postinstall": "prisma generate",
     "prepare": "husky",
-    "test": "DATABASE_URL=postgresql://test:test@127.0.0.1:1/polyswap_migration_test ENVIRONMENT=local tsx --test test/polymarket/*.test.ts",
+    "test": "DATABASE_URL=postgresql://test:test@127.0.0.1:1/polyswap_migration_test ENVIRONMENT=local tsx --test \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
     "setup-polymarket-approvals": "tsx script/setupPolymarketApprovals.ts"
   },
