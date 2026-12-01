@@ -63,3 +63,18 @@ export function reportSkippedOrder(error: unknown, eventLog: Log): void {
     normalizedError
   );
 }
+
+/** A startup check failed but the process keeps running: reported so it isn't missed. */
+export function reportStartupCheckFailure(check: string, error: unknown): void {
+  const normalizedError = toReportableError(error);
+  try {
+    Sentry.withScope((scope) => {
+      scope.setLevel("error");
+      scope.setTag("startup_check", check);
+      Sentry.captureException(normalizedError);
+    });
+  } catch (sentryError) {
+    log.error("Sentry capture failed", { check }, sentryError);
+  }
+  createLogger("startup").error(`${check} failed; continuing without it`, normalizedError);
+}
