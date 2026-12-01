@@ -27,7 +27,7 @@ import {
   type ProtocolVersion,
 } from "@/shared/polymarket/protocol";
 import { checkPostOnlyBuy, postOnlyCrossingMessage } from "@/shared/orders/postOnly";
-import { isEoaOrdersEnabled, isPolymarketSentinelPostOnly } from "@/shared/env";
+import { isPolymarketSentinelPostOnly } from "@/shared/env";
 import { fetchClobBestAsk } from "@/shared/polymarket/clob";
 
 const log = createLogger("api-orders");
@@ -305,7 +305,7 @@ async function saveDraftOrder(
   }
 }
 
-/** Safes and (when enabled) plain or EIP-7702 EOAs can create orders; other contracts can't. */
+/** Safes and plain or EIP-7702 EOAs can create orders; other contracts can't. */
 async function resolveWallet(owner: Address): Promise<OrderPlan["wallet"]> {
   const kind = await detectAccountKind(getPublicClient(), owner);
   if (kind === "unsupported") {
@@ -314,14 +314,6 @@ async function resolveWallet(owner: Address): Promise<OrderPlan["wallet"]> {
       error: "Unsupported wallet",
       message: "PolySwap supports Safe wallets and regular (EOA) wallets.",
       code: "UNSUPPORTED_WALLET",
-    });
-  }
-  if (kind === "eoa" && !isEoaOrdersEnabled()) {
-    reject({
-      status: 400,
-      error: "Wallet not supported yet",
-      message: "Orders from regular wallets are not enabled yet. Please connect a Safe.",
-      code: "EOA_ORDERS_DISABLED",
     });
   }
   return kind;

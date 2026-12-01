@@ -45,7 +45,7 @@ You can cancel a live order at any time. The Safe calls `ComposableCoW.remove()`
 
 ### Regular wallets (EOA)
 
-Behind the `EOA_ORDERS_ENABLED` flag (off by default), regular wallets such as MetaMask, Rabby or a WalletConnect mobile wallet can create orders too. The design is the one CoW Swap uses for TWAP orders from EOAs (`src/shared/cowShed.ts`):
+Regular wallets such as MetaMask, Rabby or a WalletConnect mobile wallet can create orders too. The design is the one CoW Swap uses for TWAP orders from EOAs (`src/shared/cowShed.ts`):
 
 - The order is owned by the wallet's **CoW Shed**, a deterministic proxy (`COWShedFactory.proxyOf(wallet)`) that answers the order's EIP-1271 check through ComposableCoW. The watch tower handles it like any other conditional order. Bought tokens go straight to the wallet.
 - The **sell tokens stay in the wallet**. The wallet approves the `ComposableCowPoller` once, and the order's AppData carries a `pollFunds` pre-hook that pulls exactly the sell amount into the shed at settlement.
@@ -126,7 +126,7 @@ The API is documented in Swagger UI at `http://localhost:3000/api-docs` (OpenAPI
 
 Generate the Polymarket API credentials from `PK` with `pnpm get-polymarket-creds`. The contract addresses in `.env.sample` are the Polygon mainnet deployments.
 
-Sentry and PostHog only run when `ENVIRONMENT` is `prod` or `production`. `ORDER_CREATION_DISABLED` and `DAPP_MAINTENANCE` are the operational kill switches. `EOA_ORDERS_ENABLED` turns on orders from regular wallets.
+Sentry and PostHog only run when `ENVIRONMENT` is `prod` or `production`. `ORDER_CREATION_DISABLED` and `DAPP_MAINTENANCE` are the operational kill switches.
 
 ## Scripts
 

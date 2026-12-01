@@ -7,7 +7,6 @@ import { UnavailableModal } from "@/components/modals/UnavailableModal";
 import { BetaNoticeModal } from "@/components/modals/BetaNoticeModal";
 import {
   isDappMaintenanceMode,
-  isEoaOrdersEnabled,
   isOrderCreationDisabled,
   isPolymarketSentinelPostOnly,
 } from "@/shared/env";
@@ -27,7 +26,6 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       <RuntimeConfigProvider
         orderCreationDisabled={isOrderCreationDisabled()}
         polymarketSentinelPostOnly={isPolymarketSentinelPostOnly()}
-        eoaOrdersEnabled={isEoaOrdersEnabled()}
       >
         <ClientWeb3Provider>
           <WalletModalProvider>

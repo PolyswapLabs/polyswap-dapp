@@ -9,7 +9,6 @@ import { Icon } from "@/components/icons";
 import { cn } from "@/utils/cn";
 import { useWalletConnection } from "@/hooks/useWalletConnection";
 import { capturePostHogEvent } from "@/client/analytics";
-import { useRuntimeConfig } from "@/components/providers/RuntimeConfigProvider";
 
 interface Props {
   open: boolean;
@@ -41,23 +40,21 @@ function describe(c: Connector): { label: string; blurb: string } {
 
 /**
  * Safe auto-connects when the dApp loads inside a Safe iframe (via the safe() connector's
- * unstable_getInfoTimeout), so it is never a clickable option. Browser wallets are listed only
- * when EOA orders are enabled: EIP-6963 wallets announce themselves with their rdns as id, and the
- * generic `injected` connector only matters when none did.
+ * unstable_getInfoTimeout), so it is never a clickable option. EIP-6963 browser wallets announce
+ * themselves with their rdns as id, and the generic `injected` connector only matters when none did.
  */
-export function visibleConnectors(connectors: readonly Connector[], eoaOrdersEnabled: boolean) {
+export function visibleConnectors(connectors: readonly Connector[]) {
   const hasAnnouncedWallets = connectors.some((c) => c.type === "injected" && c.id !== "injected");
   return connectors.filter((c) => {
     if (c.id === "safe") return false;
     if (c.type !== "injected") return true;
-    return eoaOrdersEnabled && (c.id !== "injected" || !hasAnnouncedWallets);
+    return c.id !== "injected" || !hasAnnouncedWallets;
   });
 }
 
 export function WalletModal({ open, onClose, onConnected }: Props) {
   const { connect, connectors, isPending, error, variables } = useConnect();
   const { isConnected } = useWalletConnection();
-  const { eoaOrdersEnabled } = useRuntimeConfig();
 
   const handleConnect = (connector: Connector) => {
     const properties = { connector: connector.id };
@@ -77,11 +74,11 @@ export function WalletModal({ open, onClose, onConnected }: Props) {
 
   const list = useMemo<ConnectorView[]>(
     () =>
-      visibleConnectors(connectors, eoaOrdersEnabled).map((c) => ({
+      visibleConnectors(connectors).map((c) => ({
         connector: c,
         ...describe(c),
       })),
-    [connectors, eoaOrdersEnabled]
+    [connectors]
   );
 
   useEffect(() => {
@@ -92,25 +89,11 @@ export function WalletModal({ open, onClose, onConnected }: Props) {
   }, [open, isConnected, onConnected, onClose]);
 
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title={eoaOrdersEnabled ? "Connect a wallet" : "Connect a Safe wallet"}
-      size="sm"
-    >
+    <Modal open={open} onClose={onClose} title="Connect a wallet" size="sm">
       <div className="flex flex-col gap-3 p-5">
         <p className="border border-ink bg-paper-2 px-3 py-2.5 text-sm">
-          {eoaOrdersEnabled ? (
-            <>
-              Using a <strong>Safe</strong>? Open the dapp inside the Safe app, or connect it via
-              WalletConnect.
-            </>
-          ) : (
-            <>
-              Polyswap currently only supports <strong>Safe wallets</strong>. Open the dapp inside
-              the Safe app, or connect via WalletConnect from your Safe wallet.
-            </>
-          )}
+          Using a <strong>Safe</strong>? Open the dapp inside the Safe app, or connect it via
+          WalletConnect.
         </p>
 
         <ul className="mt-2 flex flex-col gap-2">
