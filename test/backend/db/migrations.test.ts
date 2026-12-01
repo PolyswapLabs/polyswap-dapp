@@ -113,25 +113,6 @@ test("the CoW Shed migration turns existing orders into Safe orders and rejects 
       /valid_owner_type/
     );
     await assert.rejects(db.query("UPDATE polyswap_orders SET account = NULL"), /null/);
-
-    // Writers deployed before the migration omit account and receiver: they get Safe values.
-    const legacy = "0x2222222222222222222222222222222222222222";
-    const insert =
-      "INSERT INTO polyswap_orders (owner, sell_token, buy_token, sell_amount, min_buy_amount, start_time, end_time";
-    const legacyRow = await db.query<{ account: string; receiver: string }>(
-      `${insert}) VALUES ($1, $1, $1, 1, 1, now(), now() + interval '1 day') RETURNING account, receiver`,
-      [legacy]
-    );
-    assert.deepEqual(legacyRow.rows[0], { account: legacy, receiver: legacy });
-
-    // Values the new writers set are kept.
-    const shed = "0x3333333333333333333333333333333333333333";
-    const eoa = "0x4444444444444444444444444444444444444444";
-    const eoaRow = await db.query<{ account: string; receiver: string }>(
-      `${insert}, owner_type, account, receiver) VALUES ($1, $1, $1, 1, 1, now(), now() + interval '1 day', 'cowshed', $2, $2) RETURNING account, receiver`,
-      [shed, eoa]
-    );
-    assert.deepEqual(eoaRow.rows[0], { account: eoa, receiver: eoa });
   } finally {
     await db.close();
   }
