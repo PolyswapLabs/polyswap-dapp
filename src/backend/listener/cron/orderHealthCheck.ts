@@ -84,8 +84,8 @@ export async function applyTradeability(
 ): Promise<void> {
   if (result.status === "failure") {
     const data = extractRevertData(result.error);
-    // Empty revert data can come from a batched sibling starving the call of gas, so it never
-    // gets classified: the order is read again on the next pass.
+    // Empty revert data says nothing about the order (it was already re-read on its own in case a
+    // batched sibling starved it), so it never gets classified: it is read again next pass.
     if (data && data !== "0x") await recordRevert(order, data);
     else log.error(`unrecognised error for order ${order.id}`, result.error);
     return;

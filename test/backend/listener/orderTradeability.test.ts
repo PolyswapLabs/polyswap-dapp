@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   decodeFunctionData,
+  encodeFunctionData,
   encodeErrorResult,
   encodeFunctionResult,
   multicall3Abi,
@@ -109,31 +110,17 @@ test("a batched revert is recorded on its order", async (t) => {
   assert.equal(setError.mock.calls[0]?.arguments[1], "PollTryNextBlock");
 });
 
-test("a revert without data is retried next pass instead of being recorded", async (t) => {
-  stubAggregate3(t, () => [{ success: false, returnData: "0x" }]);
-  const setError = t.mock.method(orderRepository, "setOrderError", async () => undefined);
-  const logged = t.mock.method(console, "error", () => undefined);
-
-  const [result] = await readOrdersTradeability([order(1)]);
-  await applyTradeability(liveOrder, result!);
-
-  assert.equal(setError.mock.callCount(), 0);
-  assert.equal(logged.mock.callCount(), 1);
-});
-
-const ADDRESS = "0x1111111111111111111111111111111111111111";
-
 const storedOrder = {
   id: 1,
-  owner: ADDRESS,
+  owner: OWNER,
   owner_type: "safe",
-  account: ADDRESS,
-  receiver: ADDRESS,
+  account: OWNER,
+  receiver: OWNER,
   poller_schedule_id: null,
-  handler: ADDRESS,
+  handler: OWNER,
   salt: `0x${"11".repeat(32)}`,
-  sell_token: ADDRESS,
-  buy_token: ADDRESS,
+  sell_token: OWNER,
+  buy_token: OWNER,
   sell_amount: "1",
   min_buy_amount: "1",
   start_time: new Date(1_000),
@@ -153,4 +140,94 @@ test("a database failure after a tradeable read is not reported as an unrecognis
   });
 
   await assert.rejects(applyTradeability(storedOrder, { status: "success" }), /db down/);
+});
+
+/**
+ * Answers both kinds of `eth_call`: Multicall3 batches through `batch`, and an order read on its
+ * own (anything else) through `alone`, which returns the raw call result or throws a revert.
+ */
+function stubRpc(
+  t: test.TestContext,
+  batch: (calls: readonly Aggregate3Call[]) => Aggregate3Result[],
+  alone: () => Hex | { revert: Hex }
+) {
+  const seen = { batches: 0, alone: 0 };
+  t.mock.method(globalThis, "fetch", (async (_url: string, init: RequestInit) => {
+    const { id, params } = JSON.parse(String(init.body));
+    const data = params[0].data as Hex;
+    if (
+      data.startsWith(
+        encodeFunctionData({ abi: multicall3Abi, functionName: "aggregate3", args: [[]] }).slice(
+          0,
+          10
+        )
+      )
+    ) {
+      seen.batches++;
+      const { args } = decodeFunctionData({ abi: multicall3Abi, data });
+      const result = encodeFunctionResult({
+        abi: multicall3Abi,
+        functionName: "aggregate3",
+        result: batch(args[0] as readonly Aggregate3Call[]),
+      });
+      return Response.json({ jsonrpc: "2.0", id, result });
+    }
+    seen.alone++;
+    const answer = alone();
+    if (typeof answer === "string") return Response.json({ jsonrpc: "2.0", id, result: answer });
+    return Response.json({
+      jsonrpc: "2.0",
+      id,
+      error: { code: 3, message: "execution reverted", data: answer.revert },
+    });
+  }) as typeof fetch);
+  return seen;
+}
+
+test("an order starved of gas inside a batch is read again on its own", async (t) => {
+  // Order 1's owner burns the batch's gas: its siblings come back empty, not reverted.
+  const seen = stubRpc(
+    t,
+    (calls) =>
+      calls.map((_, i) =>
+        i === 0 ? { success: true, returnData: TRADEABLE } : { success: false, returnData: "0x" }
+      ),
+    () => TRADEABLE
+  );
+
+  const results = await readOrdersTradeability([order(1), order(2), order(3)]);
+
+  assert.deepEqual(
+    results.map((r) => r.status),
+    ["success", "success", "success"]
+  );
+  assert.deepEqual(seen, { batches: 1, alone: 2 });
+});
+
+test("an order that reverts with data is not read again", async (t) => {
+  const seen = stubRpc(
+    t,
+    (calls) => calls.map(() => ({ success: false, returnData: NOT_YET })),
+    () => TRADEABLE
+  );
+  const results = await readOrdersTradeability([order(1)]);
+  assert.equal(results[0]?.status, "failure");
+  assert.deepEqual(seen, { batches: 1, alone: 0 });
+});
+
+test("a revert without data even on its own is retried next pass instead of being recorded", async (t) => {
+  const seen = stubRpc(
+    t,
+    (calls) => calls.map(() => ({ success: false, returnData: "0x" })),
+    () => ({ revert: "0x" })
+  );
+  const setError = t.mock.method(orderRepository, "setOrderError", async () => undefined);
+  const logged = t.mock.method(console, "error", () => undefined);
+
+  const [result] = await readOrdersTradeability([order(1)]);
+  await applyTradeability(liveOrder, result!);
+
+  assert.deepEqual(seen, { batches: 1, alone: 1 });
+  assert.equal(setError.mock.callCount(), 0);
+  assert.equal(logged.mock.callCount(), 1);
 });
