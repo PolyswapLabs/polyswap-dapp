@@ -84,6 +84,8 @@ export function useEoaTxFlow({ orderId, action }: PendingTxTarget): TxFlow {
         ({ id } = await sendCallsAsync({
           chainId: polygon.id,
           calls: calls.slice(start).map(({ to, data, value }) => ({ to, data, value })),
+          // Approval and setup must land together: a partial batch can't be retried safely.
+          forceAtomic: true,
         }));
         save(from, calls, start, { kind: "batch", id });
       }
