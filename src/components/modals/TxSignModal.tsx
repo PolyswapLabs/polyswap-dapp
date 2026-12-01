@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Hash } from "viem";
 import { Button } from "@/components/primitives/Button";
 import { Modal } from "@/components/primitives/Modal";
@@ -9,7 +9,8 @@ import { useEoaTxFlow } from "@/hooks/eoa/useEoaTxFlow";
 import { useSafeSignFlow } from "@/hooks/safe/useSafeSignFlow";
 import { useTxSignModalFlow } from "@/hooks/useTxSignModalFlow";
 import { polygonscanTxUrl } from "@/utils/links";
-import type { TxCall, TxFlow, TxStep } from "@/client/tx";
+import type { PendingTxTarget } from "@/client/pendingTx";
+import type { TxCall, TxFlow, TxFlowPhase, TxStep } from "@/client/tx";
 
 export type WalletKind = "safe" | "eoa";
 
@@ -23,7 +24,12 @@ export type TxSignModalProps = {
    */
   wallet: WalletKind;
   /**
-   * The calls to send.
+   * The order action being signed. While a transaction sent for it has no known outcome, the
+   * modal checks on that transaction instead of sending the action again.
+   */
+  target: PendingTxTarget;
+  /**
+   * The calls to send. Empty to only check on the action's pending transaction.
    *
    * Should remain stable (same intended batch) across retries — if the parent
    * rebuilds this array on every render, memoize it with useMemo. The "Try
@@ -52,11 +58,13 @@ const WALLET_COPY = {
       "This will send a single Safe transaction. You’ll be asked to confirm it in your connected signer.",
     walletHeading: "Open your Safe wallet",
     walletBody: "Confirm the transaction in Safe{Wallet} or your connected signer.",
+    checkingBody: "Looking up the Safe transaction you already proposed.",
   },
   eoa: {
     review: "You’ll be asked to confirm in your wallet.",
     walletHeading: "Confirm in your wallet",
     walletBody: "Confirm the transaction in your wallet.",
+    checkingBody: "Looking up the transaction you already sent.",
   },
 } as const satisfies Record<WalletKind, Record<string, string>>;
 
@@ -70,11 +78,11 @@ export function TxSignModal(props: TxSignModalProps) {
 }
 
 function SafeTxSignModal(props: TxSignModalProps) {
-  return <TxSignModalView {...props} flow={useSafeSignFlow()} />;
+  return <TxSignModalView {...props} flow={useSafeSignFlow(props.target)} />;
 }
 
 function EoaTxSignModal(props: TxSignModalProps) {
-  return <TxSignModalView {...props} flow={useEoaTxFlow()} />;
+  return <TxSignModalView {...props} flow={useEoaTxFlow(props.target)} />;
 }
 
 function TxSignModalView({
@@ -86,7 +94,7 @@ function TxSignModalView({
   summary,
   flow,
 }: TxSignModalProps & { flow: TxFlow }) {
-  const { state, startTransaction } = useTxSignModalFlow(flow, calls, open);
+  const { state, startTransaction, hasPending, forget } = useTxSignModalFlow(flow, calls, open);
   const copy = WALLET_COPY[wallet];
 
   // Hold the latest onConfirmed in a ref so we can fire it exactly once on
@@ -108,6 +116,10 @@ function TxSignModalView({
   const renderStep = () => {
     switch (state.phase) {
       case "idle":
+        // A pending transaction is checked on as soon as the modal opens.
+        if (hasPending) {
+          return <PendingScreen heading="Checking your transaction…" body={copy.checkingBody} />;
+        }
         return (
           <ReviewScreen
             summary={summary}
@@ -153,6 +165,15 @@ function TxSignModalView({
             onRetry={sendTransaction}
           />
         );
+      case "stalled":
+        return (
+          <StalledScreen
+            {...stalledCopy(wallet, state)}
+            onClose={onClose}
+            onCheckAgain={sendTransaction}
+            onForget={forget}
+          />
+        );
       case "rejected":
       case "error":
         return (
@@ -178,6 +199,30 @@ function TxSignModalView({
       <div className="p-5 sm:p-6">{renderStep()}</div>
     </Modal>
   );
+}
+
+/** Copy for a transaction not confirmed within the tracking window. */
+export function stalledCopy(
+  wallet: WalletKind,
+  state: Extract<TxFlowPhase, { phase: "stalled" }>
+): { heading: string; body: string } {
+  if (wallet === "safe") {
+    if (state.signatures) {
+      const { have, need } = state.signatures;
+      return {
+        heading: `Waiting for the other owners (${have}/${need})`,
+        body: "This Safe transaction needs more signatures in Safe{Wallet}. It stays saved here: check again once the other owners have signed.",
+      };
+    }
+    return {
+      heading: "Waiting for the Safe transaction",
+      body: "It hasn't executed yet. Execute it in Safe{Wallet} if it has all its signatures, then check again.",
+    };
+  }
+  return {
+    heading: `Still not confirmed${stepSuffix(state.step)}`,
+    body: "Your transaction hasn't been confirmed after 3 minutes, but it can still go through. If your wallet shows it as pending, speed it up or cancel it there, then check again.",
+  };
 }
 
 function ScreenActions({
@@ -313,6 +358,71 @@ function ErrorScreen({
           </Button>
         )}
       </div>
+    </div>
+  );
+}
+
+function StalledScreen({
+  heading,
+  body,
+  onClose,
+  onCheckAgain,
+  onForget,
+}: {
+  heading: string;
+  body: string;
+  onClose: () => void;
+  onCheckAgain: () => void;
+  onForget: () => void;
+}) {
+  const [confirmingForget, setConfirmingForget] = useState(false);
+  return (
+    <div role="status" aria-live="polite" className="space-y-4">
+      <div className="flex items-center gap-3">
+        <span
+          aria-hidden
+          className="inline-flex size-10 items-center justify-center border border-ink bg-paper-2"
+        >
+          <span className="size-2 bg-accent" />
+        </span>
+        <p className="font-serif text-2xl">{heading}</p>
+      </div>
+      <p className="text-sm text-ink-2">{body}</p>
+      {confirmingForget ? (
+        <div className="space-y-3 border border-no bg-no/10 px-3 py-3">
+          <p className="text-sm">
+            Only stop tracking it if your wallet shows it as failed or cancelled. If it still goes
+            through, sending again could run it twice.
+          </p>
+          <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+            <Button variant="ghost" size="md" onClick={() => setConfirmingForget(false)}>
+              Keep tracking
+            </Button>
+            <Button variant="ink" size="md" onClick={onForget}>
+              Stop tracking
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <button
+            type="button"
+            className="text-left text-xs text-ink-3 underline underline-offset-2 hover:text-ink-2"
+            onClick={() => setConfirmingForget(true)}
+          >
+            It failed in my wallet
+          </button>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Button variant="ghost" size="md" onClick={onClose}>
+              Close
+            </Button>
+            <Button variant="accent" size="md" onClick={onCheckAgain}>
+              Check again
+              <Icon.arrowRight size={14} aria-hidden />
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

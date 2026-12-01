@@ -4,6 +4,7 @@ import { Button } from "@/components/primitives/Button";
 import { BackLink, DefinitionRow, ErrorAlert } from "@/components/primitives/PageBlocks";
 import { Shimmer } from "@/components/primitives/Shimmer";
 import { TokenLogo } from "@/components/primitives/TokenLogo";
+import type { PendingTxAction } from "@/client/pendingTx";
 import type { OrderViewModel } from "@/hooks/orders/orderMapper";
 import { formatDate, formatDateTime, formatNumber, formatPercent } from "@/utils/format";
 import { polymarketEventUrl } from "@/utils/links";
@@ -18,9 +19,12 @@ interface SwapHeaderProps {
   /** Draft whose creation transaction is not confirmed yet: cancel is locked until it goes live. */
   confirming: boolean;
   cancelPending: boolean;
+  /** The order action whose transaction was sent but has no known outcome yet. */
+  pendingTx: PendingTxAction | null;
   cancelError: string | null;
   cancelNotice: string | null;
   onCancel: () => void;
+  onCheckStatus: () => void;
 }
 
 export function SwapHeader({
@@ -30,10 +34,13 @@ export function SwapHeader({
   cancellable,
   confirming,
   cancelPending,
+  pendingTx,
   cancelError,
   cancelNotice,
   onCancel,
+  onCheckStatus,
 }: SwapHeaderProps) {
+  const button = cancelButton(confirming, cancelPending, pendingTx);
   return (
     <div className="border-b border-ink pb-6 lg:pb-8">
       <BackLink href="/dashboard">Back to my swaps</BackLink>
@@ -68,17 +75,17 @@ export function SwapHeader({
             <Button
               variant="ink"
               size="md"
-              disabled={confirming || cancelPending}
-              onClick={onCancel}
+              disabled={button.disabled}
+              onClick={button.checksStatus ? onCheckStatus : onCancel}
             >
-              {confirming ? (
+              {button.pulse ? (
                 <span aria-hidden className="pulse-dot size-1.5 rounded-full bg-paper" />
               ) : (
                 <Icon.trash size={14} aria-hidden />
               )}
-              {cancelButtonLabel(confirming, cancelPending)}
+              {button.label}
             </Button>
-            {confirming && (
+            {confirming && pendingTx !== "create" && (
               <p className="max-w-56 text-right text-xs text-ink-3">
                 You can cancel once your transaction is confirmed.
               </p>
@@ -96,9 +103,28 @@ export function SwapHeader({
   );
 }
 
-function cancelButtonLabel(confirming: boolean, cancelPending: boolean): string {
-  if (confirming) return "Confirming on-chain…";
-  return cancelPending ? "Cancelling…" : "Cancel swap";
+const CHECK_STATUS_LABEL: Partial<Record<PendingTxAction, string>> = {
+  create: "Creation pending · Check status",
+  cancel: "Cancellation pending · Check status",
+};
+
+/** A pending creation or cancellation turns the button into a way back to its transaction. */
+function cancelButton(
+  confirming: boolean,
+  cancelPending: boolean,
+  pendingTx: PendingTxAction | null
+): { label: string; disabled: boolean; checksStatus: boolean; pulse: boolean } {
+  const checkLabel = pendingTx ? CHECK_STATUS_LABEL[pendingTx] : undefined;
+  if (checkLabel) return { label: checkLabel, disabled: false, checksStatus: true, pulse: true };
+  if (confirming) {
+    return { label: "Confirming on-chain…", disabled: true, checksStatus: false, pulse: true };
+  }
+  return {
+    label: cancelPending ? "Cancelling…" : "Cancel swap",
+    disabled: cancelPending,
+    checksStatus: false,
+    pulse: false,
+  };
 }
 
 export function RetryNote({ retryAt }: { retryAt: number | null }) {
@@ -120,11 +146,16 @@ export function FundingShortfallNotice({ order }: { order: OrderViewModel }) {
 export function WithdrawFundsCard({
   amountLabel,
   pending,
+  txPending,
   onWithdraw,
+  onCheckStatus,
 }: {
   amountLabel: string;
   pending: boolean;
+  /** A withdrawal was sent and has no known outcome yet. */
+  txPending: boolean;
   onWithdraw: () => void;
+  onCheckStatus: () => void;
 }) {
   return (
     <section aria-label="Funds to withdraw" className="border border-ink bg-paper p-5">
@@ -132,9 +163,15 @@ export function WithdrawFundsCard({
       <p className="text-sm text-ink-2">
         {amountLabel} were moved to your CoW Shed for this swap, which didn&apos;t settle.
       </p>
-      <Button variant="ink" size="md" className="mt-3" disabled={pending} onClick={onWithdraw}>
-        Withdraw {amountLabel}
-      </Button>
+      {txPending ? (
+        <Button variant="ink" size="md" className="mt-3" onClick={onCheckStatus}>
+          Withdrawal pending · Check status
+        </Button>
+      ) : (
+        <Button variant="ink" size="md" className="mt-3" disabled={pending} onClick={onWithdraw}>
+          Withdraw {amountLabel}
+        </Button>
+      )}
     </section>
   );
 }

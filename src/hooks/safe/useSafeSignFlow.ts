@@ -1,47 +1,65 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSendCalls, useSendTransaction } from "wagmi";
 import type { Hash } from "viem";
 import { useWalletAccount } from "@/hooks/useWalletAccount";
+import { usePendingTx } from "@/hooks/usePendingTx";
 import { useSafeTransaction } from "./useSafeTransaction";
-import {
-  readPendingSafeTx,
-  toFailurePhase,
-  type PendingSafeTx,
-  type SafeSignPhase,
-  type SafeTxKind,
-} from "./safeTxState";
+import { toFailurePhase, type SafeSignPhase } from "./safeTxState";
 import { encodeMultiSend } from "@/client/safe/multiSend";
-import type { TxCall, TxFlow } from "@/client/tx";
+import {
+  clearPendingTx,
+  readPendingTx,
+  writePendingTx,
+  type PendingTxTarget,
+} from "@/client/pendingTx";
+import { NO_LONGER_TRACKED, TRACKING_WINDOW_MS, type TxCall, type TxFlow } from "@/client/tx";
 
-const STORAGE_KEY_PREFIX = "polyswap.pendingSafeTx";
+const REPLACED =
+  "The Safe executed another transaction in this one's place (it was rejected or replaced), so it never ran. Try again to propose it.";
 
-export function useSafeSignFlow(): TxFlow {
-  const { address: safeAddress, supports5792, isReady } = useWalletAccount();
+/** Phases in which the proposal is out of the wallet and being tracked. */
+function isInFlight(state: SafeSignPhase): boolean {
+  return (
+    state.phase === "proposed" ||
+    state.phase === "awaitingSignatures" ||
+    state.phase === "awaitingExecution"
+  );
+}
+
+/**
+ * Proposes an order action's calls as one Safe transaction and tracks it through signatures and
+ * execution. The proposal is saved (see `pendingTx`) until its outcome is certain, and `send`
+ * tracks a saved one instead of proposing the action again. Each check is bounded by the
+ * tracking window, after which the flow reports `stalled`.
+ */
+export function useSafeSignFlow({ orderId, action }: PendingTxTarget): TxFlow {
+  // Stable across renders whatever the caller passes: effects and callbacks depend on it.
+  const target = useMemo(() => ({ orderId, action }), [orderId, action]);
+  const { address: safeAddress, supports5792 } = useWalletAccount();
+  const pendingTx = usePendingTx(orderId, action);
   const [state, setState] = useState<SafeSignPhase>({ phase: "idle" });
-
-  // Tracks which send path was used so the persistence effect can write the
-  // correct kind discriminant. A ref avoids rippling changes into SafeSignPhase.
-  const sentViaRef = useRef<SafeTxKind | null>(null);
+  const [tracking, setTracking] = useState(false);
   // Wallet requests must be strictly serial. This also protects callers other
   // than TxSignModal from double clicks or concurrent send() calls.
   const sendingRef = useRef(false);
+  // Set once a proposal stalled: its record vanishing later never means "propose it again".
+  const stalledRef = useRef(false);
 
-  const storageKey: string | null = safeAddress
-    ? `${STORAGE_KEY_PREFIX}.${safeAddress.toLowerCase()}`
-    : null;
+  const saved = pendingTx?.ref.kind === "safe" ? pendingTx.ref : null;
+  const safeTxHash = saved?.safeTxHash;
 
   const { sendCallsAsync } = useSendCalls();
   const { sendTransactionAsync } = useSendTransaction();
 
   const submitSafeCalls = useCallback(
-    async (calls: TxCall[]): Promise<{ safeTxHash: Hash; kind: SafeTxKind }> => {
+    async (calls: TxCall[]): Promise<{ safeTxHash: Hash; via: "5792" | "safetx" }> => {
       if (supports5792) {
         const { id } = await sendCallsAsync({
           calls: calls.map(({ to, data, value }) => ({ to, data, value })),
         });
-        return { safeTxHash: id as Hash, kind: "5792" };
+        return { safeTxHash: id as Hash, via: "5792" };
       }
       // Pre-EIP-5792 wallet: several calls are packed via MultiSendCallOnly so
       // they remain a single Safe transaction (single signature). It is invoked
@@ -50,7 +68,7 @@ export function useSafeSignFlow(): TxFlow {
       const single = calls.length === 1 ? calls[0] : undefined;
       const { to, data, value } = single ?? encodeMultiSend(calls);
       const safeTxHash = await sendTransactionAsync({ to, data, value });
-      return { safeTxHash, kind: "safetx" };
+      return { safeTxHash, via: "safetx" };
     },
     [supports5792, sendCallsAsync, sendTransactionAsync]
   );
@@ -64,44 +82,73 @@ export function useSafeSignFlow(): TxFlow {
           setState({ phase: "error", message: "No Safe connected" });
           return;
         }
+        const existing = readPendingTx(safeAddress, target);
+        if (!existing && stalledRef.current) {
+          setState({ phase: "error", message: NO_LONGER_TRACKED });
+          return;
+        }
+        if (existing?.ref.kind === "safe") {
+          setState({ phase: "proposed", safeTxHash: existing.ref.safeTxHash });
+          setTracking(true);
+          return;
+        }
         setState({ phase: "wallet" });
-        const { safeTxHash, kind } = await submitSafeCalls(calls);
-        sentViaRef.current = kind;
-        setState({ phase: "proposed", safeTxHash });
+        const proposal = await submitSafeCalls(calls);
+        writePendingTx({
+          ...target,
+          account: safeAddress,
+          ref: { kind: "safe", ...proposal },
+          step: 0,
+          calls,
+          ts: Date.now(),
+        });
+        setState({ phase: "proposed", safeTxHash: proposal.safeTxHash });
+        setTracking(true);
       } catch (err) {
         setState(toFailurePhase(err));
       } finally {
         sendingRef.current = false;
       }
     },
-    [safeAddress, submitSafeCalls]
+    [safeAddress, target, submitSafeCalls]
   );
 
-  const reset = useCallback(() => {
-    setState({ phase: "idle" });
-    sentViaRef.current = null;
-    if (storageKey) localStorage.removeItem(storageKey);
-  }, [storageKey]);
-
-  // Recover an in-flight tx on mount.
-  useEffect(() => {
-    if (!isReady || !storageKey) return;
-    const pending = readPendingSafeTx(storageKey, supports5792 ? "5792" : "safetx");
-    if (!pending) return;
-    sentViaRef.current = pending.kind;
-    setState({ phase: "proposed", safeTxHash: pending.safeTxHash });
-  }, [isReady, storageKey, supports5792]);
-
-  const safeTxHash = "safeTxHash" in state ? state.safeTxHash : undefined;
   const txStatus = useSafeTransaction({
     safeTxHash,
     safeAddress,
-    use5792: supports5792,
+    use5792: saved?.via === "5792",
+    enabled: tracking,
   });
 
-  // Bridge txStatus → flow phase
+  // Each check lasts one tracking window; past it the proposal is reported stalled.
   useEffect(() => {
-    if (!safeTxHash) return;
+    if (!tracking) return;
+    const timer = setTimeout(() => {
+      setTracking(false);
+      stalledRef.current = true;
+      setState((prev) =>
+        isInFlight(prev)
+          ? {
+              phase: "stalled",
+              signatures:
+                prev.phase === "awaitingSignatures"
+                  ? { have: prev.have, need: prev.need }
+                  : undefined,
+            }
+          : prev
+      );
+    }, TRACKING_WINDOW_MS);
+    return () => clearTimeout(timer);
+  }, [tracking]);
+
+  // Bridge txStatus → flow phase. An outcome that is certain clears the saved proposal.
+  useEffect(() => {
+    if (!tracking || !safeTxHash || !safeAddress) return;
+    const settle = () => {
+      clearPendingTx(safeAddress, target);
+      stalledRef.current = false;
+      setTracking(false);
+    };
     switch (txStatus.kind) {
       case "awaitingSignatures":
         setState({
@@ -115,42 +162,38 @@ export function useSafeSignFlow(): TxFlow {
         setState({ phase: "awaitingExecution", safeTxHash });
         break;
       case "executed":
+        settle();
         setState({ phase: "success", safeTxHash, onChainHash: txStatus.onChainHash });
         break;
       case "reverted":
+        settle();
         setState({ phase: "reverted", safeTxHash, onChainHash: txStatus.onChainHash });
         break;
+      case "replaced":
+        settle();
+        setState({ phase: "error", message: REPLACED });
+        break;
       case "error":
+        // Only reported for a batch the wallet says it will not execute.
+        settle();
         setState({ phase: "error", message: txStatus.error.message });
         break;
       // "idle" doesn't transition
     }
-  }, [txStatus, safeTxHash]);
+  }, [txStatus, tracking, safeTxHash, safeAddress, target]);
 
-  // Derive the hash we want persisted. Using a derived value (not state itself)
-  // prevents the localStorage write from firing on every poll-induced re-render —
-  // otherwise the 1h TTL would silently slide forward every 4 seconds.
-  const persistableHash: Hash | null =
-    state.phase === "proposed" ||
-    state.phase === "awaitingSignatures" ||
-    state.phase === "awaitingExecution"
-      ? state.safeTxHash
-      : null;
+  const forget = useCallback(() => {
+    if (safeAddress) clearPendingTx(safeAddress, target);
+    stalledRef.current = false;
+    setTracking(false);
+    setState({ phase: "idle" });
+  }, [safeAddress, target]);
 
-  // Persist while in-flight.
-  useEffect(() => {
-    if (!storageKey) return;
-    if (persistableHash && sentViaRef.current) {
-      const payload: PendingSafeTx = {
-        safeTxHash: persistableHash,
-        kind: sentViaRef.current,
-        ts: Date.now(),
-      };
-      localStorage.setItem(storageKey, JSON.stringify(payload));
-    } else {
-      localStorage.removeItem(storageKey);
-    }
-  }, [persistableHash, storageKey]);
+  const reset = useCallback(() => {
+    stalledRef.current = false;
+    setTracking(false);
+    setState({ phase: "idle" });
+  }, []);
 
-  return { state, send, reset };
+  return { state, send, hasPending: Boolean(saved), forget, reset };
 }

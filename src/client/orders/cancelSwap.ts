@@ -14,7 +14,7 @@ export type CancelOutcome =
   | { kind: "confirming" }
   /** Already filled, cancelled, expired or errored: nothing to cancel. */
   | { kind: "final"; status: PublicPolyswapOrder["status"] }
-  /** The server no longer has the order, e.g. a draft swept after 10 minutes. */
+  /** The server no longer has the order, e.g. a draft swept after 48 hours. */
   | { kind: "gone" };
 
 /**

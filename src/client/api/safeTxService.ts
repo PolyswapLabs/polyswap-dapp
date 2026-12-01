@@ -1,4 +1,4 @@
-import type { Hash } from "viem";
+import type { Address, Hash } from "viem";
 import type { SafeMultisigTxResponse } from "@/client/safe/types";
 
 /**
@@ -33,5 +33,27 @@ export async function fetchMultisigTransaction(
     }
     const error = e instanceof Error ? e : new Error(String(e));
     return { kind: "error", error };
+  }
+}
+
+export type ExecutedAtNonceResult =
+  | { kind: "ok"; tx: SafeMultisigTxResponse | null }
+  | { kind: "error"; error: Error };
+
+/** The transaction the Safe executed at `nonce`; null while the service hasn't indexed one. */
+export async function fetchExecutedAtNonce(
+  safe: Address,
+  nonce: number,
+  signal?: AbortSignal
+): Promise<ExecutedAtNonceResult> {
+  const url = `${TX_SVC_BASE}/safes/${safe}/multisig-transactions/?nonce=${nonce}&executed=true`;
+  try {
+    const res = await fetch(url, { signal, headers: { accept: "application/json" } });
+    if (!res.ok) return { kind: "error", error: new Error(`Safe API ${res.status}`) };
+    const body = (await res.json()) as { results?: SafeMultisigTxResponse[] };
+    return { kind: "ok", tx: body.results?.find((tx) => tx.isExecuted) ?? null };
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") throw e;
+    return { kind: "error", error: e instanceof Error ? e : new Error(String(e)) };
   }
 }

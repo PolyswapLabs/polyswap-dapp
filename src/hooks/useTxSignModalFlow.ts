@@ -1,21 +1,25 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type { TxCall, TxFlow } from "@/client/tx";
 
 /**
  * Wraps a transaction flow (Safe or EOA) with the modal's lifecycle: a guard against
- * sending twice, and a reset once a finished flow is closed.
+ * sending twice, a check on an already pending transaction as soon as the modal opens,
+ * and a reset once a finished flow is closed.
  */
-export function useTxSignModalFlow({ state, send, reset }: TxFlow, calls: TxCall[], open: boolean) {
+export function useTxSignModalFlow(
+  { state, send, reset, hasPending, forget }: TxFlow,
+  calls: TxCall[],
+  open: boolean
+) {
   // React state is not a synchronous mutex: two clicks can observe the same
   // state before the component renders again. Keep an imperative guard so the
   // transaction cannot be requested twice.
   const actionInFlightRef = useRef(false);
 
-  // On modal close: clean up state ONLY for terminal phases. Mid-flight closes
-  // leave the persisted safeTxHash so a tab reload (or future modal open) can
-  // resume tracking. The user's tx is still on its way.
+  // On modal close: clean up state ONLY for terminal phases. A stalled or in-flight
+  // transaction stays saved, so reopening the modal checks on it again.
   useEffect(() => {
     if (
       !open &&
@@ -29,7 +33,7 @@ export function useTxSignModalFlow({ state, send, reset }: TxFlow, calls: TxCall
     }
   }, [open, state.phase, reset]);
 
-  const startTransaction = async () => {
+  const startTransaction = useCallback(async () => {
     if (actionInFlightRef.current) return;
 
     actionInFlightRef.current = true;
@@ -38,7 +42,12 @@ export function useTxSignModalFlow({ state, send, reset }: TxFlow, calls: TxCall
     } finally {
       actionInFlightRef.current = false;
     }
-  };
+  }, [send, calls]);
 
-  return { state, startTransaction };
+  // A transaction is already pending for this action: check on it instead of asking to sign.
+  useEffect(() => {
+    if (open && hasPending && state.phase === "idle") void startTransaction();
+  }, [open, hasPending, state.phase, startTransaction]);
+
+  return { state, startTransaction, hasPending, forget };
 }

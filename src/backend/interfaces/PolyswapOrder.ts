@@ -126,6 +126,8 @@ export interface PublicPolyswapOrder {
   gate_opened_at: string | null;
   actual_sell_amount: string | null;
   actual_buy_amount: string | null;
+  /** When the order (or its draft) was recorded: tells a fresh draft from a stalled one. */
+  created_at: string;
 }
 
 /** A transaction as serialised by the API (`value` is a decimal wei string). */

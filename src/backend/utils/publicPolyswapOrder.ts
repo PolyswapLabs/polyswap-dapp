@@ -24,5 +24,6 @@ export function toPublicPolyswapOrder(order: PolyswapOrderRow): PublicPolyswapOr
     gate_opened_at: order.gate_opened_at?.toISOString() ?? null,
     actual_sell_amount: order.actual_sell_amount,
     actual_buy_amount: order.actual_buy_amount,
+    created_at: order.created_at.toISOString(),
   };
 }

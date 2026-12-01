@@ -29,11 +29,8 @@ export function SwapDetailView({ orderId }: Props) {
   const { order, isLoading, isError, errorMessage, walletConnected } = useOrder(orderId);
   const series = useOrderOddsSeries(order);
   const shedFunds = useCowShedOrderFunds(order);
-  const { cancel, withdraw, pending, error, notice, modalProps } = useCancelSwap(
-    order,
-    shedFunds,
-    series.market?.question
-  );
+  const { cancel, withdraw, pending, pendingTx, checkStatus, error, notice, modalProps } =
+    useCancelSwap(order, shedFunds, series.market?.question);
 
   if (!walletConnected) {
     return <PageMessage>Connect your wallet to view this swap.</PageMessage>;
@@ -69,9 +66,11 @@ export function SwapDetailView({ orderId }: Props) {
         cancellable={cancellable}
         confirming={order.phase === "draft"}
         cancelPending={pending}
+        pendingTx={pendingTx}
         cancelError={error}
         cancelNotice={notice}
         onCancel={() => void cancel()}
+        onCheckStatus={checkStatus}
       />
 
       {order.phase === "live" && shedFunds.fundingShortfall && (
@@ -95,11 +94,13 @@ export function SwapDetailView({ orderId }: Props) {
         <aside className="lg:col-span-4">
           <div className="lg:sticky lg:top-6 lg:space-y-5">
             <DealCard order={order} />
-            {!cancellable && shedFunds.refund > 0n && (
+            {!cancellable && (shedFunds.refund > 0n || pendingTx === "withdraw") && (
               <WithdrawFundsCard
                 amountLabel={`${formatNumber(Number(formatUnits(shedFunds.refund, order.sellDecimals)), 2)} ${order.sellSymbol}`}
                 pending={pending}
+                txPending={pendingTx === "withdraw"}
                 onWithdraw={() => void withdraw()}
+                onCheckStatus={checkStatus}
               />
             )}
             {market && <MarketLinkCard market={market} />}

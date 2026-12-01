@@ -22,6 +22,7 @@ import { postOnlyCrossingMessage, type PostOnlyBuyCheck } from "@/shared/orders/
 import { capturePostHogEvent } from "@/client/analytics";
 import { formatQuoteError } from "@/client/orders/quoteErrors";
 import { createPolyswapOrder } from "@/client/api/polyswapApi";
+import { readPendingTx } from "@/client/pendingTx";
 import type { MarketViewModel } from "@/types/viewModels";
 
 export const CREATION_PAUSED_MESSAGE =
@@ -63,7 +64,10 @@ export function useSubmitSwap({
   const router = useRouter();
 
   const [signOpen, setSignOpen] = useState(false);
-  const [signing, setSigning] = useState<Pick<TxSignModalProps, "wallet" | "calls"> | null>(null);
+  const [signing, setSigning] = useState<Pick<
+    TxSignModalProps,
+    "wallet" | "calls" | "target"
+  > | null>(null);
   const [signingError, setSigningError] = useState<string | null>(null);
   const [isPreparingTx, setIsPreparingTx] = useState(false);
   const orderIdRef = useRef<number | null>(null);
@@ -144,6 +148,7 @@ export function useSubmitSwap({
       });
 
       orderIdRef.current = order.orderId;
+      const target = { orderId: order.orderId, action: "create" as const };
       capturePostHogEvent("swap_draft_created", {
         order_id: order.orderId,
         market_id: market.id,
@@ -154,7 +159,11 @@ export function useSubmitSwap({
 
       if (order.kind === "cowshed") {
         // The sell amount stays in the wallet; the order lives on its CoW Shed.
-        setSigning({ wallet: "eoa", calls: buildCowShedCalls(order, fromToken.symbol) });
+        setSigning({
+          wallet: "eoa",
+          target,
+          calls: buildCowShedCalls(order, fromToken.symbol),
+        });
       } else {
         const allowance = await publicClient.readContract({
           address: order.sellToken,
@@ -162,7 +171,7 @@ export function useSubmitSwap({
           functionName: "allowance",
           args: [account, order.vaultRelayer],
         });
-        setSigning({ wallet: "safe", calls: buildSafeCalls(order, allowance) });
+        setSigning({ wallet: "safe", target, calls: buildSafeCalls(order, allowance) });
       }
       setSignOpen(true);
     } catch (err) {
@@ -185,10 +194,19 @@ export function useSubmitSwap({
     }
   };
 
+  // Closed while its transaction is still pending: the draft's page tracks it from there.
+  const onClose = () => {
+    setSignOpen(false);
+    const orderId = orderIdRef.current;
+    if (account && orderId !== null && readPendingTx(account, { orderId, action: "create" })) {
+      router.push(`/dashboard/${orderId}`);
+    }
+  };
+
   const signModal = signing && {
     ...signing,
     open: signOpen,
-    onClose: () => setSignOpen(false),
+    onClose,
     onConfirmed,
   };
 

@@ -1,4 +1,13 @@
-import type { Address, Hash, Hex } from "viem";
+import {
+  TransactionNotFoundError,
+  WaitForTransactionReceiptTimeoutError,
+  type Address,
+  type Hash,
+  type Hex,
+  type PublicClient,
+  type ReplacementReason,
+  type TransactionReceipt,
+} from "viem";
 import type { ApiTxCall } from "@/backend/interfaces/PolyswapOrder";
 import { isUserRejection } from "@/utils/errors";
 
@@ -37,13 +46,34 @@ export type TxFlowPhase =
   | { phase: "awaitingExecution"; step?: TxStep }
   | { phase: "success"; onChainHash: Hash }
   | { phase: "reverted"; onChainHash: Hash }
-  | { phase: "error"; message: string };
+  | { phase: "error"; message: string }
+  /**
+   * Not confirmed within the tracking window, but it may still go through: the user checks
+   * again later, or speeds it up or cancels it in their wallet. `signatures` while a Safe
+   * transaction still needs its owners' signatures.
+   */
+  | { phase: "stalled"; step?: TxStep; signatures?: { have: number; need: number } };
 
 export interface TxFlow {
   state: TxFlowPhase;
+  /** Sends `calls`, or waits again on the transaction already pending for this action. */
   send: (calls: TxCall[]) => Promise<void>;
+  /** True while a transaction sent for this action has no known outcome yet. */
+  hasPending: boolean;
+  /** Stops tracking the pending transaction, so the action can be sent again. */
+  forget: () => void;
   reset: () => void;
 }
+
+/**
+ * Shown when a stalled transaction's saved record is gone: settled meanwhile, or past
+ * `PENDING_TX_MAX_AGE_MS`. The flow never sends the action again on its own from there.
+ */
+export const NO_LONGER_TRACKED =
+  "This transaction is no longer tracked: it was settled, or it is more than 48 hours old. Close this and check the swap's status.";
+
+/** How long one check waits before reporting the transaction as stalled. */
+export const TRACKING_WINDOW_MS = 3 * 60 * 1000;
 
 export function toFailurePhase(
   err: unknown,
@@ -54,4 +84,58 @@ export function toFailurePhase(
     phase: "error",
     message: (err as { message?: string } | null)?.message ?? "Unknown error",
   };
+}
+
+export type TxOutcome =
+  | { kind: "mined"; receipt: TransactionReceipt }
+  /** The wallet mined another transaction in its place: the call never ran. */
+  | { kind: "replaced" }
+  /** Not mined within the timeout and may still mine. `nonce` once the node has seen it. */
+  | { kind: "pending"; nonce?: number }
+  /** Gone from the node and its nonce used by another transaction: it can never mine. */
+  | { kind: "dropped" };
+
+type TxClient = Pick<
+  PublicClient,
+  "waitForTransactionReceipt" | "getTransaction" | "getTransactionCount"
+>;
+
+/**
+ * Waits for a sent transaction and tells whether its call ran, may still run, or never will.
+ * A transaction is only reported dropped when that is certain: the node doesn't know it and the
+ * sender's nonce has moved past it. Without its nonce (never seen) it stays pending.
+ */
+export async function waitForTransaction(
+  client: TxClient,
+  sent: { hash: Hash; from: Address; nonce?: number },
+  timeout: number
+): Promise<TxOutcome> {
+  let replacedBy: ReplacementReason | undefined;
+  try {
+    const receipt = await client.waitForTransactionReceipt({
+      hash: sent.hash,
+      timeout,
+      onReplaced: ({ reason }) => {
+        replacedBy = reason;
+      },
+    });
+    // A speed-up ("repriced") runs the same call; a cancel or any other call in its place doesn't.
+    if (replacedBy && replacedBy !== "repriced") return { kind: "replaced" };
+    return { kind: "mined", receipt };
+  } catch (e) {
+    if (!(e instanceof WaitForTransactionReceiptTimeoutError)) throw e;
+  }
+  // null: the node doesn't know it. undefined: the lookup itself failed, which says nothing.
+  const seen = await client.getTransaction({ hash: sent.hash }).then(
+    (tx) => tx.nonce,
+    (err: unknown) => (err instanceof TransactionNotFoundError ? null : undefined)
+  );
+  if (typeof seen === "number") return { kind: "pending", nonce: seen };
+  if (seen === null && sent.nonce !== undefined) {
+    const next = await client
+      .getTransactionCount({ address: sent.from, blockTag: "latest" })
+      .catch(() => undefined);
+    if (next !== undefined && next > sent.nonce) return { kind: "dropped" };
+  }
+  return { kind: "pending", nonce: sent.nonce };
 }

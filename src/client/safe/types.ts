@@ -7,6 +7,8 @@ export type SafeTxStatus =
   | { kind: "awaitingExecution" }
   | { kind: "executed"; onChainHash: Hash }
   | { kind: "reverted"; onChainHash: Hash }
+  /** Another transaction executed at its nonce (rejected or replaced in Safe): it never ran. */
+  | { kind: "replaced" }
   | { kind: "error"; error: Error };
 
 /** Subset of fields we read from Safe Transaction Service REST. */
