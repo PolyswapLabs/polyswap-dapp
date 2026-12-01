@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { Hash } from "viem";
+import type { Address, Hash } from "viem";
 import { Button } from "@/components/primitives/Button";
 import { Modal } from "@/components/primitives/Modal";
 import { Icon } from "@/components/icons";
@@ -28,6 +28,8 @@ export type TxSignModalProps = {
    * modal checks on that transaction instead of sending the action again.
    */
   target: PendingTxTarget;
+  /** The wallet the calls were prepared for: nothing is sent from another account. */
+  account: Address;
   /**
    * The calls to send. Empty to only check on the action's pending transaction.
    *
@@ -78,11 +80,11 @@ export function TxSignModal(props: TxSignModalProps) {
 }
 
 function SafeTxSignModal(props: TxSignModalProps) {
-  return <TxSignModalView {...props} flow={useSafeSignFlow(props.target)} />;
+  return <TxSignModalView {...props} flow={useSafeSignFlow(props.target, props.account)} />;
 }
 
 function EoaTxSignModal(props: TxSignModalProps) {
-  return <TxSignModalView {...props} flow={useEoaTxFlow(props.target)} />;
+  return <TxSignModalView {...props} flow={useEoaTxFlow(props.target, props.account)} />;
 }
 
 function TxSignModalView({

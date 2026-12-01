@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSendCalls, useSendTransaction } from "wagmi";
-import type { Hash } from "viem";
+import { useConfig, useSendCalls, useSendTransaction } from "wagmi";
+import { getAccount } from "wagmi/actions";
+import type { Address, Hash } from "viem";
 import { useWalletAccount } from "@/hooks/useWalletAccount";
 import { usePendingTx } from "@/hooks/usePendingTx";
 import { useSafeTransaction } from "./useSafeTransaction";
@@ -14,7 +15,13 @@ import {
   writePendingTx,
   type PendingTxTarget,
 } from "@/client/pendingTx";
-import { NO_LONGER_TRACKED, TRACKING_WINDOW_MS, type TxCall, type TxFlow } from "@/client/tx";
+import {
+  NO_LONGER_TRACKED,
+  TRACKING_WINDOW_MS,
+  assertSigner,
+  type TxCall,
+  type TxFlow,
+} from "@/client/tx";
 
 const REPLACED =
   "The Safe executed another transaction in this one's place (it was rejected or replaced), so it never ran. Try again to propose it.";
@@ -33,12 +40,18 @@ function isInFlight(state: SafeSignPhase): boolean {
  * execution. The proposal is saved (see `pendingTx`) until its outcome is certain, and `send`
  * tracks a saved one instead of proposing the action again. Each check is bounded by the
  * tracking window, after which the flow reports `stalled`.
+ *
+ * Proposals go out only from `safeAddress`, the Safe the calls were prepared for.
  */
-export function useSafeSignFlow({ orderId, action }: PendingTxTarget): TxFlow {
+export function useSafeSignFlow(
+  { orderId, action }: PendingTxTarget,
+  safeAddress: Address
+): TxFlow {
   // Stable across renders whatever the caller passes: effects and callbacks depend on it.
   const target = useMemo(() => ({ orderId, action }), [orderId, action]);
-  const { address: safeAddress, supports5792 } = useWalletAccount();
-  const pendingTx = usePendingTx(orderId, action);
+  const config = useConfig();
+  const { supports5792 } = useWalletAccount();
+  const pendingTx = usePendingTx(safeAddress, orderId, action);
   const [state, setState] = useState<SafeSignPhase>({ phase: "idle" });
   const [tracking, setTracking] = useState(false);
   // Wallet requests must be strictly serial. This also protects callers other
@@ -55,8 +68,11 @@ export function useSafeSignFlow({ orderId, action }: PendingTxTarget): TxFlow {
 
   const submitSafeCalls = useCallback(
     async (calls: TxCall[]): Promise<{ safeTxHash: Hash; via: "5792" | "safetx" }> => {
+      // Read at request time: the connected wallet may have changed since the calls were built.
+      assertSigner(getAccount(config).address, safeAddress);
       if (supports5792) {
         const { id } = await sendCallsAsync({
+          account: safeAddress,
           calls: calls.map(({ to, data, value }) => ({ to, data, value })),
         });
         return { safeTxHash: id as Hash, via: "5792" };
@@ -67,10 +83,10 @@ export function useSafeSignFlow({ orderId, action }: PendingTxTarget): TxFlow {
       // DELEGATECALL for the standard MultiSend.
       const single = calls.length === 1 ? calls[0] : undefined;
       const { to, data, value } = single ?? encodeMultiSend(calls);
-      const safeTxHash = await sendTransactionAsync({ to, data, value });
+      const safeTxHash = await sendTransactionAsync({ account: safeAddress, to, data, value });
       return { safeTxHash, via: "safetx" };
     },
-    [supports5792, sendCallsAsync, sendTransactionAsync]
+    [config, safeAddress, supports5792, sendCallsAsync, sendTransactionAsync]
   );
 
   const send = useCallback(
@@ -78,10 +94,6 @@ export function useSafeSignFlow({ orderId, action }: PendingTxTarget): TxFlow {
       if (sendingRef.current) return;
       sendingRef.current = true;
       try {
-        if (!safeAddress) {
-          setState({ phase: "error", message: "No Safe connected" });
-          return;
-        }
         const existing = readPendingTx(safeAddress, target);
         if (!existing && stalledRef.current) {
           setState({ phase: "error", message: NO_LONGER_TRACKED });
@@ -143,7 +155,7 @@ export function useSafeSignFlow({ orderId, action }: PendingTxTarget): TxFlow {
 
   // Bridge txStatus → flow phase. An outcome that is certain clears the saved proposal.
   useEffect(() => {
-    if (!tracking || !safeTxHash || !safeAddress) return;
+    if (!tracking || !safeTxHash) return;
     const settle = () => {
       clearPendingTx(safeAddress, target);
       stalledRef.current = false;
@@ -183,7 +195,7 @@ export function useSafeSignFlow({ orderId, action }: PendingTxTarget): TxFlow {
   }, [txStatus, tracking, safeTxHash, safeAddress, target]);
 
   const forget = useCallback(() => {
-    if (safeAddress) clearPendingTx(safeAddress, target);
+    clearPendingTx(safeAddress, target);
     stalledRef.current = false;
     setTracking(false);
     setState({ phase: "idle" });

@@ -10,6 +10,7 @@ import {
 } from "viem";
 import type { ApiTxCall } from "@/backend/interfaces/PolyswapOrder";
 import { isUserRejection } from "@/utils/errors";
+import { formatAddress } from "@/utils/format";
 
 /** One call of a wallet batch (EIP-5792 `Call` shape). */
 export type TxCall = {
@@ -74,6 +75,23 @@ export const NO_LONGER_TRACKED =
 
 /** How long one check waits before reporting the transaction as stalled. */
 export const TRACKING_WINDOW_MS = 3 * 60 * 1000;
+
+/** A wallet request about to go out from another account than the one it was prepared for. */
+export class WrongAccountError extends Error {
+  constructor(expected: Address) {
+    super(
+      `This was prepared for ${formatAddress(expected)}. Switch your wallet back to that account to continue.`
+    );
+    this.name = "WrongAccountError";
+  }
+}
+
+/** Throws unless the wallet is connected to `expected`: checked right before each request. */
+export function assertSigner(connected: Address | undefined, expected: Address): void {
+  if (!connected || connected.toLowerCase() !== expected.toLowerCase()) {
+    throw new WrongAccountError(expected);
+  }
+}
 
 export function toFailurePhase(
   err: unknown,

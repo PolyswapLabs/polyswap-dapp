@@ -66,7 +66,7 @@ export function useSubmitSwap({
   const [signOpen, setSignOpen] = useState(false);
   const [signing, setSigning] = useState<Pick<
     TxSignModalProps,
-    "wallet" | "calls" | "target"
+    "wallet" | "calls" | "target" | "account"
   > | null>(null);
   const [signingError, setSigningError] = useState<string | null>(null);
   const [isPreparingTx, setIsPreparingTx] = useState(false);
@@ -162,6 +162,7 @@ export function useSubmitSwap({
         setSigning({
           wallet: "eoa",
           target,
+          account,
           calls: buildCowShedCalls(order, fromToken.symbol),
         });
       } else {
@@ -171,7 +172,7 @@ export function useSubmitSwap({
           functionName: "allowance",
           args: [account, order.vaultRelayer],
         });
-        setSigning({ wallet: "safe", target, calls: buildSafeCalls(order, allowance) });
+        setSigning({ wallet: "safe", target, account, calls: buildSafeCalls(order, allowance) });
       }
       setSignOpen(true);
     } catch (err) {

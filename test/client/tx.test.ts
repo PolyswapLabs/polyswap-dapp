@@ -8,7 +8,7 @@ import {
   type ReplacementReason,
   type TransactionReceipt,
 } from "viem";
-import { waitForTransaction } from "@/client/tx";
+import { WrongAccountError, assertSigner, waitForTransaction } from "@/client/tx";
 
 const SENT: Hash = `0x${"11".repeat(32)}`;
 const MINED: Hash = `0x${"22".repeat(32)}`;
@@ -106,4 +106,14 @@ test("a vanished transaction can still mine while its nonce is unused or unknown
     kind: "pending",
     nonce: undefined,
   });
+});
+
+test("a wallet request goes out only from the account it was prepared for", () => {
+  // Addresses compare case-insensitively.
+  assert.doesNotThrow(() => assertSigner(FROM.toLowerCase() as Address, FROM));
+  assert.throws(
+    () => assertSigner("0x4444444444444444444444444444444444444444", FROM),
+    (e) => e instanceof WrongAccountError && /prepared for 0x3333…3333/.test(e.message)
+  );
+  assert.throws(() => assertSigner(undefined, FROM), WrongAccountError);
 });

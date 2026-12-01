@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useSyncExternalStore } from "react";
-import { useAccount } from "wagmi";
+import type { Address } from "viem";
 import {
   readPendingTxSnapshot,
   subscribePendingTxs,
@@ -10,12 +10,12 @@ import {
   type PendingTxAction,
 } from "@/client/pendingTx";
 
-/** The connected account's pending transaction for an order action, kept in sync with storage. */
+/** An account's pending transaction for an order action, kept in sync with storage. */
 export function usePendingTx(
+  address: Address | undefined,
   orderId: number | undefined,
   action: PendingTxAction
 ): PendingTx | null {
-  const { address } = useAccount();
   const raw = useSyncExternalStore(
     subscribePendingTxs,
     () =>

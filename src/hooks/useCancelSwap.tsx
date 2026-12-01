@@ -43,7 +43,12 @@ export function useCancelSwap(
   const router = useRouter();
   const queryClient = useQueryClient();
   const [signOpen, setSignOpen] = useState(false);
-  const [signing, setSigning] = useState<{ action: PendingTxAction; calls: TxCall[] } | null>(null);
+  // `account`: the wallet the calls were built for; the modal never sends from another one.
+  const [signing, setSigning] = useState<{
+    action: PendingTxAction;
+    calls: TxCall[];
+    account: Address;
+  } | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -58,9 +63,9 @@ export function useCancelSwap(
   const refreshOrders = () => queryClient.invalidateQueries({ queryKey: ordersQueryKey(address) });
 
   const orderId = order?.numericId;
-  const pendingCreate = usePendingTx(orderId, "create");
-  const pendingCancel = usePendingTx(orderId, "cancel");
-  const pendingWithdraw = usePendingTx(orderId, "withdraw");
+  const pendingCreate = usePendingTx(address, orderId, "create");
+  const pendingCancel = usePendingTx(address, orderId, "cancel");
+  const pendingWithdraw = usePendingTx(address, orderId, "withdraw");
   const pendingTx: PendingTxAction | null = pendingCreate
     ? "create"
     : pendingCancel
@@ -93,7 +98,8 @@ export function useCancelSwap(
   const checkStatus = () => {
     if (!pendingTx) return;
     setError(null);
-    setSigning({ action: pendingTx, calls: [] });
+    if (!address) return;
+    setSigning({ action: pendingTx, calls: [], account: address });
     setSignOpen(true);
   };
 
@@ -106,7 +112,7 @@ export function useCancelSwap(
 
   const openSigning = async (action: "cancel" | "withdraw", orderHash: Hex) => {
     if (!address) return;
-    setSigning({ action, calls: await buildRemoval(orderHash, address) });
+    setSigning({ action, calls: await buildRemoval(orderHash, address), account: address });
     setSignOpen(true);
   };
 
@@ -198,6 +204,7 @@ export function useCancelSwap(
       onClose: closeSignModal,
       wallet: order.ownerType === "cowshed" ? ("eoa" as const) : ("safe" as const),
       target: { orderId: order.numericId, action: signing.action },
+      account: signing.account,
       calls: signing.calls,
       onConfirmed: () => void onConfirmed(),
       summary: summaries[signing.action],

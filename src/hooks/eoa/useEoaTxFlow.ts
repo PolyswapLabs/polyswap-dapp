@@ -3,7 +3,7 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { Address } from "viem";
 import { useConfig, useSendCalls, useSendTransaction } from "wagmi";
-import { getPublicClient, waitForCallsStatus } from "wagmi/actions";
+import { getAccount, getPublicClient, waitForCallsStatus } from "wagmi/actions";
 import { polygon } from "wagmi/chains";
 import { useWalletAccount } from "@/hooks/useWalletAccount";
 import { usePendingTx } from "@/hooks/usePendingTx";
@@ -17,6 +17,7 @@ import {
 import {
   NO_LONGER_TRACKED,
   TRACKING_WINDOW_MS,
+  assertSigner,
   toFailurePhase,
   waitForTransaction,
   type TxCall,
@@ -44,13 +45,16 @@ function stepOf(calls: TxCall[], i: number): TxStep | undefined {
  * Every sent transaction is saved (see `pendingTx`) until its outcome is certain, and `send`
  * waits on a saved one instead of sending the action again. Each wait is bounded: past the
  * tracking window the flow reports `stalled` and the user checks again later.
+ *
+ * Calls go out only from `account`, the wallet they were prepared for: switching accounts
+ * mid-flow stops before the next wallet request instead of sending from the wrong one.
  */
-export function useEoaTxFlow({ orderId, action }: PendingTxTarget): TxFlow {
+export function useEoaTxFlow({ orderId, action }: PendingTxTarget, account: Address): TxFlow {
   // Stable across renders whatever the caller passes: effects and callbacks depend on it.
   const target = useMemo(() => ({ orderId, action }), [orderId, action]);
   const config = useConfig();
-  const { address: account, supports5792 } = useWalletAccount();
-  const pendingTx = usePendingTx(orderId, action);
+  const { supports5792 } = useWalletAccount();
+  const pendingTx = usePendingTx(account, orderId, action);
   const { sendCallsAsync } = useSendCalls();
   const { sendTransactionAsync } = useSendTransaction();
   const [state, setState] = useState<TxFlowPhase>({ phase: "idle" });
@@ -69,6 +73,12 @@ export function useEoaTxFlow({ orderId, action }: PendingTxTarget): TxFlow {
     return client;
   }, [config]);
 
+  // Read at request time: the user may switch accounts between two steps of the flow.
+  const ensureSigner = useCallback(
+    () => assertSigner(getAccount(config).address, account),
+    [config, account]
+  );
+
   const save = useCallback(
     (from: Address, calls: TxCall[], step: number, ref: PendingTx["ref"], ts = Date.now()) =>
       writePendingTx({ ...target, account: from, calls, step, ref, ts }),
@@ -80,8 +90,10 @@ export function useEoaTxFlow({ orderId, action }: PendingTxTarget): TxFlow {
     async (from: Address, calls: TxCall[], start: number, saved: PendingTx | null) => {
       let id = saved?.ref.kind === "batch" ? saved.ref.id : undefined;
       if (!id) {
+        ensureSigner();
         setState({ phase: "wallet" });
         ({ id } = await sendCallsAsync({
+          account: from,
           chainId: polygon.id,
           calls: calls.slice(start).map(({ to, data, value }) => ({ to, data, value })),
           // Approval and setup must land together: a partial batch can't be retried safely.
@@ -111,7 +123,7 @@ export function useEoaTxFlow({ orderId, action }: PendingTxTarget): TxFlow {
         setState({ phase: "reverted", onChainHash });
       }
     },
-    [config, sendCallsAsync, save, target]
+    [config, ensureSigner, sendCallsAsync, save, target]
   );
 
   /** Sends calls[start..] one by one; the first one is waited on, not sent, when `saved`. */
@@ -125,9 +137,16 @@ export function useEoaTxFlow({ orderId, action }: PendingTxTarget): TxFlow {
         let sent = i === start && saved?.ref.kind === "tx" ? saved.ref : undefined;
         const ts = i === start && saved ? saved.ts : Date.now();
         if (!sent) {
+          ensureSigner();
           setState({ phase: "wallet", step });
           const { to, data, value } = call;
-          const hash = await sendTransactionAsync({ chainId: polygon.id, to, data, value });
+          const hash = await sendTransactionAsync({
+            account: from,
+            chainId: polygon.id,
+            to,
+            data,
+            value,
+          });
           // The nonce later proves whether a vanished transaction can still mine.
           const nonce = await client.getTransaction({ hash }).then(
             (tx) => tx.nonce,
@@ -167,7 +186,7 @@ export function useEoaTxFlow({ orderId, action }: PendingTxTarget): TxFlow {
         if (i + 1 === calls.length) setState({ phase: "success", onChainHash });
       }
     },
-    [publicClient, sendTransactionAsync, save, target]
+    [publicClient, ensureSigner, sendTransactionAsync, save, target]
   );
 
   const send = useCallback(
@@ -175,10 +194,6 @@ export function useEoaTxFlow({ orderId, action }: PendingTxTarget): TxFlow {
       if (sendingRef.current) return;
       sendingRef.current = true;
       try {
-        if (!account) {
-          setState({ phase: "error", message: "No wallet connected." });
-          return;
-        }
         const saved = readPendingTx(account, target);
         if (!saved && stalledRef.current) {
           setState({ phase: "error", message: NO_LONGER_TRACKED });
@@ -206,7 +221,7 @@ export function useEoaTxFlow({ orderId, action }: PendingTxTarget): TxFlow {
   );
 
   const forget = useCallback(() => {
-    if (account) clearPendingTx(account, target);
+    clearPendingTx(account, target);
     stalledRef.current = false;
     setState({ phase: "idle" });
   }, [account, target]);
