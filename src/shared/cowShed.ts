@@ -217,19 +217,67 @@ export function shedRemoveOrderCalls(
       encodeFunctionData({ abi: composableCowRemoveAbi, functionName: "remove", args: [orderHash] })
     ),
   ];
-  if (refund && refund.amount > 0n) {
-    calls.push(
-      shedCall(
-        refund.token,
-        encodeFunctionData({
-          abi: erc20Abi,
-          functionName: "transfer",
-          args: [refund.to, refund.amount],
-        })
-      )
-    );
-  }
+  if (refund && refund.amount > 0n) calls.push(shedTransferCall(refund));
   return calls;
+}
+
+/** A shed call sending `amount` of `token` out of the shed to `to`. */
+export function shedTransferCall({
+  token,
+  to,
+  amount,
+}: {
+  token: Address;
+  to: Address;
+  amount: bigint;
+}): ShedCall {
+  return shedCall(
+    token,
+    encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, amount] })
+  );
+}
+
+/** What the shed's balance owes to one of its orders, from on-chain reads. */
+export interface ShedOrderFunding {
+  sellToken: Address;
+  sellAmount: bigint;
+  /** Still in ComposableCoW.singleOrders: not removed. */
+  authorised: boolean;
+  /** The poller already pulled the sell amount into the shed. Null when it can't be read yet. */
+  funded: boolean | null;
+  /** GPv2Settlement.filledAmount. Null when the order UID isn't known yet. */
+  filled: bigint | null;
+  /** The order's last valid second (its validTo). */
+  validTo: number;
+}
+
+/**
+ * Sell tokens in the shed an order can still spend at settlement: it is authorised, unexpired,
+ * and funded but unfilled. An order whose funding can't be read yet is counted too, so a
+ * withdrawal never takes what a live order may need.
+ */
+export function reservedInShed(
+  orders: readonly ShedOrderFunding[],
+  token: Address,
+  nowSeconds: number
+): bigint {
+  let reserved = 0n;
+  for (const order of orders) {
+    if (order.sellToken.toLowerCase() !== token.toLowerCase()) continue;
+    if (!order.authorised || order.validTo <= nowSeconds) continue;
+    const fundsInShed = order.funded === null || (order.funded && order.filled === 0n);
+    if (fundsInShed) reserved += order.sellAmount;
+  }
+  return reserved;
+}
+
+/**
+ * Sell tokens the account can take back from its shed: everything the shed holds of `token`
+ * beyond what its live orders still need. Covers funds pulled for orders that were removed,
+ * expired or never settled, whenever they arrived.
+ */
+export function withdrawableFromShed(balance: bigint, reserved: bigint): bigint {
+  return balance > reserved ? balance - reserved : 0n;
 }
 
 /** What the poller still needs before a CoW Shed order can settle. */

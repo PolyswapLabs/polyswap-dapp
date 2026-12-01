@@ -9,6 +9,8 @@ import { useWalletAccount } from "@/hooks/useWalletAccount";
 import { usePendingTx } from "@/hooks/usePendingTx";
 import {
   clearPendingTx,
+  pendingTxTargetFromKey,
+  pendingTxTargetKey,
   readPendingTx,
   writePendingTx,
   type PendingTx,
@@ -49,12 +51,13 @@ function stepOf(calls: TxCall[], i: number): TxStep | undefined {
  * Calls go out only from `account`, the wallet they were prepared for: switching accounts
  * mid-flow stops before the next wallet request instead of sending from the wrong one.
  */
-export function useEoaTxFlow({ orderId, action }: PendingTxTarget, account: Address): TxFlow {
+export function useEoaTxFlow(targetArg: PendingTxTarget, account: Address): TxFlow {
   // Stable across renders whatever the caller passes: effects and callbacks depend on it.
-  const target = useMemo(() => ({ orderId, action }), [orderId, action]);
+  const targetKey = pendingTxTargetKey(targetArg);
+  const target = useMemo(() => pendingTxTargetFromKey(targetKey), [targetKey]);
   const config = useConfig();
   const { supports5792 } = useWalletAccount();
-  const pendingTx = usePendingTx(account, orderId, action);
+  const pendingTx = usePendingTx(account, target);
   const { sendCallsAsync } = useSendCalls();
   const { sendTransactionAsync } = useSendTransaction();
   const [state, setState] = useState<TxFlowPhase>({ phase: "idle" });

@@ -142,40 +142,6 @@ export function FundingShortfallNotice({ order }: { order: OrderViewModel }) {
   );
 }
 
-/** Sell tokens the poller pulled into the wallet's CoW Shed for a swap that didn't settle. */
-export function WithdrawFundsCard({
-  amountLabel,
-  pending,
-  txPending,
-  onWithdraw,
-  onCheckStatus,
-}: {
-  amountLabel: string;
-  pending: boolean;
-  /** A withdrawal was sent and has no known outcome yet. */
-  txPending: boolean;
-  onWithdraw: () => void;
-  onCheckStatus: () => void;
-}) {
-  return (
-    <section aria-label="Funds to withdraw" className="border border-ink bg-paper p-5">
-      <p className="eyebrow mb-3">Funds to withdraw</p>
-      <p className="text-sm text-ink-2">
-        {amountLabel} were moved to your CoW Shed for this swap, which didn&apos;t settle.
-      </p>
-      {txPending ? (
-        <Button variant="ink" size="md" className="mt-3" onClick={onCheckStatus}>
-          Withdrawal pending · Check status
-        </Button>
-      ) : (
-        <Button variant="ink" size="md" className="mt-3" disabled={pending} onClick={onWithdraw}>
-          Withdraw {amountLabel}
-        </Button>
-      )}
-    </section>
-  );
-}
-
 function OrderErrorNotice({ order }: { order: OrderViewModel }) {
   if (!order.lastErrorReason) return null;
   if (order.phase === "errored") {

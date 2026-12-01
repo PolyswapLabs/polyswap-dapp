@@ -5,6 +5,8 @@ import {
   PENDING_TX_MAX_AGE_MS,
   clearPendingTx,
   isActionSettledByOrder,
+  pendingTxTargetFromKey,
+  pendingTxTargetKey,
   parsePendingTx,
   readPendingTx,
   serializePendingTx,
@@ -32,19 +34,20 @@ Object.defineProperty(globalThis, "window", {
 
 beforeEach(() => store.clear());
 
-const record = (overrides: Partial<PendingTx> = {}): PendingTx => ({
-  orderId: 42,
-  action: "cancel",
-  account: ACCOUNT,
-  ref: { kind: "tx", hash: HASH, nonce: 3 },
-  step: 0,
-  calls: [
-    { to: "0x1111111111111111111111111111111111111111", data: "0x12", value: 10n ** 30n },
-    { to: "0x2222222222222222222222222222222222222222", label: "Create" },
-  ],
-  ts: Date.now(),
-  ...overrides,
-});
+const record = (overrides: Record<string, unknown> = {}): PendingTx =>
+  ({
+    orderId: 42,
+    action: "cancel",
+    account: ACCOUNT,
+    ref: { kind: "tx", hash: HASH, nonce: 3 },
+    step: 0,
+    calls: [
+      { to: "0x1111111111111111111111111111111111111111", data: "0x12", value: 10n ** 30n },
+      { to: "0x2222222222222222222222222222222222222222", label: "Create" },
+    ],
+    ts: Date.now(),
+    ...overrides,
+  }) as PendingTx;
 
 test("a record round-trips through storage, bigint call values included", () => {
   const tx = record();
@@ -56,7 +59,7 @@ test("a written record is read back for its account and order action only", () =
   // Addresses are case-insensitive.
   const lower = ACCOUNT.toLowerCase() as Address;
   assert.equal(readPendingTx(lower, { orderId: 42, action: "cancel" })?.ref.kind, "tx");
-  assert.equal(readPendingTx(ACCOUNT, { orderId: 42, action: "withdraw" }), null);
+  assert.equal(readPendingTx(ACCOUNT, { orderId: 42, action: "create" }), null);
   assert.equal(readPendingTx(ACCOUNT, { orderId: 43, action: "cancel" }), null);
   const other: Address = "0x9999999999999999999999999999999999999999";
   assert.equal(readPendingTx(other, { orderId: 42, action: "cancel" }), null);
@@ -113,8 +116,6 @@ test("the server's order phase settles a pending creation or cancellation", () =
   assert.equal(isActionSettledByOrder("cancel", "canceled"), true);
   // Filled before the removal mined: there is nothing left to cancel.
   assert.equal(isActionSettledByOrder("cancel", "filled"), true);
-  // A withdrawal acts on an order that is already final.
-  assert.equal(isActionSettledByOrder("withdraw", "expired"), false);
 });
 
 test("a record is tracked for 48 hours, like the draft it was sent for", () => {
@@ -123,4 +124,35 @@ test("a record is tracked for 48 hours, like the draft it was sent for", () => {
   assert.notEqual(readPendingTx(ACCOUNT, { orderId: 42, action: "cancel" }), null);
   writePendingTx(record({ ts: Date.now() - 49 * hour }));
   assert.equal(readPendingTx(ACCOUNT, { orderId: 42, action: "cancel" }), null);
+});
+
+const TOKEN: Address = "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174";
+
+test("a shed withdrawal is tracked per token, apart from any order action", () => {
+  const withdraw = { action: "withdraw" as const, token: TOKEN };
+  writePendingTx(record({ action: "withdraw", token: TOKEN, orderId: undefined }));
+  assert.equal(readPendingTx(ACCOUNT, withdraw)?.action, "withdraw");
+  // Case-insensitive token, and no clash with an order's records.
+  assert.notEqual(
+    readPendingTx(ACCOUNT, { action: "withdraw", token: TOKEN.toLowerCase() as Address }),
+    null
+  );
+  assert.equal(readPendingTx(ACCOUNT, { orderId: 42, action: "cancel" }), null);
+});
+
+test("target keys round-trip and keep the format order records were saved in", () => {
+  assert.equal(pendingTxTargetKey({ action: "cancel", orderId: 42 }), "42.cancel");
+  for (const target of [
+    { action: "create" as const, orderId: 7 },
+    { action: "withdraw" as const, token: TOKEN.toLowerCase() as Address },
+  ]) {
+    assert.deepEqual(pendingTxTargetFromKey(pendingTxTargetKey(target)), target);
+  }
+});
+
+test("a withdrawal record without a valid token is not a record", () => {
+  assert.equal(
+    parsePendingTx(serializePendingTx(record({ action: "withdraw", token: "0x12" }))),
+    null
+  );
 });

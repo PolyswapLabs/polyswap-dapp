@@ -11,6 +11,8 @@ import { toFailurePhase, type SafeSignPhase } from "./safeTxState";
 import { encodeMultiSend } from "@/client/safe/multiSend";
 import {
   clearPendingTx,
+  pendingTxTargetFromKey,
+  pendingTxTargetKey,
   readPendingTx,
   writePendingTx,
   type PendingTxTarget,
@@ -43,15 +45,13 @@ function isInFlight(state: SafeSignPhase): boolean {
  *
  * Proposals go out only from `safeAddress`, the Safe the calls were prepared for.
  */
-export function useSafeSignFlow(
-  { orderId, action }: PendingTxTarget,
-  safeAddress: Address
-): TxFlow {
+export function useSafeSignFlow(targetArg: PendingTxTarget, safeAddress: Address): TxFlow {
   // Stable across renders whatever the caller passes: effects and callbacks depend on it.
-  const target = useMemo(() => ({ orderId, action }), [orderId, action]);
+  const targetKey = pendingTxTargetKey(targetArg);
+  const target = useMemo(() => pendingTxTargetFromKey(targetKey), [targetKey]);
   const config = useConfig();
   const { supports5792 } = useWalletAccount();
-  const pendingTx = usePendingTx(safeAddress, orderId, action);
+  const pendingTx = usePendingTx(safeAddress, target);
   const [state, setState] = useState<SafeSignPhase>({ phase: "idle" });
   const [tracking, setTracking] = useState(false);
   // Wallet requests must be strictly serial. This also protects callers other

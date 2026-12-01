@@ -1,9 +1,12 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { useAccount } from "wagmi";
+import { useCowShedFunds } from "@/hooks/useCowShedFunds";
 import { useOrders } from "@/hooks/useOrders";
 import { useWalletModal } from "@/components/modals/WalletModalProvider";
 import { PortfolioStrip } from "./PortfolioStrip";
+import { ShedFundsPanel } from "./ShedFundsCard";
 import { StatusTabs, type DashboardTab } from "./StatusTabs";
 import { SwapRow } from "./SwapRow";
 import { ConnectWalletPrompt, NoSwapsYet } from "./EmptyStates";
@@ -14,6 +17,8 @@ import { AnimatePresence, motion } from "motion/react";
 
 export function DashboardView() {
   const { orders, isLoading, isError, errorMessage, walletConnected } = useOrders();
+  const { address } = useAccount();
+  const shedFunds = useCowShedFunds(address, orders);
   const wallet = useWalletModal();
   const [tab, setTab] = useState<DashboardTab>("all");
 
@@ -76,6 +81,8 @@ export function DashboardView() {
       </header>
 
       {walletConnected && <PortfolioStrip orders={orders} />}
+
+      {walletConnected && <ShedFundsPanel shedFunds={shedFunds} />}
 
       {isLoading && <DashboardSkeleton />}
 

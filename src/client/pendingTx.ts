@@ -3,18 +3,22 @@ import type { TxCall } from "@/client/tx";
 import { DRAFT_MAX_AGE_MS } from "@/shared/orders/drafts";
 
 /**
- * Transactions sent for an order whose outcome isn't known yet, saved in localStorage so a
+ * Transactions sent for an action whose outcome isn't known yet, saved in localStorage so a
  * reload, a closed modal or another visit resumes tracking them instead of sending the same
  * action twice. A record is removed only once its outcome is certain.
  */
 
-export type PendingTxAction = "create" | "cancel" | "withdraw";
+/** Actions on one order: creating it, or cancelling it. */
+export type OrderTxAction = "create" | "cancel";
+export type PendingTxAction = OrderTxAction | "withdraw";
 
-/** The order action a signing flow sends: at most one transaction is pending for it. */
-export interface PendingTxTarget {
-  orderId: number;
-  action: PendingTxAction;
-}
+/**
+ * What a signing flow sends: an order action, or withdrawing one token from the account's CoW
+ * Shed. At most one transaction is pending for each.
+ */
+export type PendingTxTarget =
+  | { action: OrderTxAction; orderId: number }
+  | { action: "withdraw"; token: Address };
 
 export type PendingTxRef =
   /** One EOA transaction. `nonce` is filled in once the node has seen it. */
@@ -24,7 +28,7 @@ export type PendingTxRef =
   /** A Safe transaction, proposed through `eth_sendTransaction` or `wallet_sendCalls`. */
   | { kind: "safe"; safeTxHash: Hash; via: "safetx" | "5792" };
 
-export interface PendingTx extends PendingTxTarget {
+export type PendingTx = PendingTxTarget & {
   account: Address;
   ref: PendingTxRef;
   /** Index in `calls` of the call `ref` sent; the calls after it are still to be sent. */
@@ -32,7 +36,7 @@ export interface PendingTx extends PendingTxTarget {
   calls: TxCall[];
   /** When the record was written (ms). */
   ts: number;
-}
+};
 
 /**
  * A record this old is dropped without an outcome and the frontend stops tracking it: the same
@@ -42,10 +46,33 @@ export const PENDING_TX_MAX_AGE_MS = DRAFT_MAX_AGE_MS;
 
 const KEY_PREFIX = "polyswap.pendingTx";
 const HASH = /^0x[0-9a-fA-F]{64}$/;
-const ACTIONS: readonly PendingTxAction[] = ["create", "cancel", "withdraw"];
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 
-function storageKey(account: Address, { orderId, action }: PendingTxTarget): string {
-  return `${KEY_PREFIX}.${account.toLowerCase()}.${orderId}.${action}`;
+/** Identifies a target: order actions keep the `<orderId>.<action>` form records were saved in. */
+export function pendingTxTargetKey(target: PendingTxTarget): string {
+  return target.action === "withdraw"
+    ? `withdraw.${target.token.toLowerCase()}`
+    : `${target.orderId}.${target.action}`;
+}
+
+/** The target a key names; inverse of `pendingTxTargetKey`. */
+export function pendingTxTargetFromKey(key: string): PendingTxTarget {
+  const [first, second] = key.split(".");
+  if (first === "withdraw") return { action: "withdraw", token: second as Address };
+  return { action: second as OrderTxAction, orderId: Number(first) };
+}
+
+function storageKey(account: Address, target: PendingTxTarget): string {
+  return `${KEY_PREFIX}.${account.toLowerCase()}.${pendingTxTargetKey(target)}`;
+}
+
+function isTarget(value: Record<string, unknown>): boolean {
+  if (value.action === "withdraw") {
+    return typeof value.token === "string" && ADDRESS.test(value.token);
+  }
+  return (
+    (value.action === "create" || value.action === "cancel") && Number.isInteger(value.orderId)
+  );
 }
 
 type StoredCall = { to: Address; data?: Hex; value?: string; label?: string };
@@ -107,8 +134,7 @@ export function parsePendingTx(raw: string): PendingTx | null {
     !parsed ||
     typeof parsed !== "object" ||
     typeof parsed.account !== "string" ||
-    !Number.isInteger(parsed.orderId) ||
-    !ACTIONS.includes(parsed.action) ||
+    !isTarget(parsed as unknown as Record<string, unknown>) ||
     !isRef(parsed.ref) ||
     !Number.isInteger(parsed.step) ||
     !Array.isArray(parsed.calls) ||
@@ -119,12 +145,13 @@ export function parsePendingTx(raw: string): PendingTx | null {
   ) {
     return null;
   }
+  // The target fields were checked by isTarget above.
   return {
     ...parsed,
     calls: parsed.calls.map(({ value, ...call }) =>
       value === undefined ? call : { ...call, value: BigInt(value) }
     ),
-  };
+  } as PendingTx;
 }
 
 const listeners = new Set<() => void>();
@@ -152,8 +179,7 @@ export function validPendingTx(raw: string | null, target: PendingTxTarget): Pen
   const tx = parsePendingTx(raw);
   const valid =
     tx &&
-    tx.orderId === target.orderId &&
-    tx.action === target.action &&
+    pendingTxTargetKey(tx) === pendingTxTargetKey(target) &&
     Date.now() - tx.ts <= PENDING_TX_MAX_AGE_MS;
   return valid ? tx : null;
 }
@@ -188,14 +214,6 @@ export function clearPendingTx(account: Address, target: PendingTxTarget): void 
  * True once the server shows the action's result, which settles a record even when the user
  * never comes back to check it: the listener turns a created draft live and records removals.
  */
-export function isActionSettledByOrder(action: PendingTxAction, phase: string): boolean {
-  switch (action) {
-    case "create":
-      return phase !== "draft";
-    case "cancel":
-      return phase !== "draft" && phase !== "live";
-    case "withdraw":
-      // The withdrawal removes an order that is already final: its phase doesn't change.
-      return false;
-  }
+export function isActionSettledByOrder(action: OrderTxAction, phase: string): boolean {
+  return action === "create" ? phase !== "draft" : phase !== "draft" && phase !== "live";
 }

@@ -10,10 +10,15 @@ import { getOrderById } from "@/client/api/polyswapApi";
 import type { Address, Hex } from "viem";
 import { planCancel, removeOrderCalls, type CancelOutcome } from "@/client/orders/cancelSwap";
 import { finalizeRemoval } from "@/client/orders/finalizeRemoval";
-import { clearPendingTx, isActionSettledByOrder, type PendingTxAction } from "@/client/pendingTx";
+import {
+  clearPendingTx,
+  isActionSettledByOrder,
+  readPendingTx,
+  type OrderTxAction,
+} from "@/client/pendingTx";
 import { usePendingTx } from "@/hooks/usePendingTx";
 import type { TxCall } from "@/client/tx";
-import type { useCowShedOrderFunds } from "@/hooks/useCowShedOrderFunds";
+import type { useCowShedFunds } from "@/hooks/useCowShedFunds";
 import { getErrorMessage } from "@/utils/errors";
 
 const REMOVAL_PENDING_NOTICE = "Cancelled on-chain. The swap's status updates within a minute.";
@@ -28,15 +33,15 @@ const FINAL_NOTICE: Partial<Record<string, string>> = {
 
 /**
  * `cancel` removes a live swap (`ComposableCoW.remove`) from its owner: the Safe, or the EOA's
- * CoW Shed. `withdraw` returns sell tokens stranded in a CoW Shed by a swap that never settled.
- * The order's state is read fresh from the server first, since the page's copy can be stale.
+ * CoW Shed, which also returns what it can of the order's sell token. The order's state is read
+ * fresh from the server first, since the page's copy can be stale.
  *
- * While a transaction sent for the order (its creation, cancellation or withdrawal) has no known
- * outcome, `pendingTx` names that action and `checkStatus` reopens the signing modal on it.
+ * While a transaction sent for the order (its creation or cancellation) has no known outcome,
+ * `pendingTx` names that action and `checkStatus` reopens the signing modal on it.
  */
 export function useCancelSwap(
   order: OrderViewModel | null,
-  shedFunds: ReturnType<typeof useCowShedOrderFunds>,
+  shedFunds: ReturnType<typeof useCowShedFunds>,
   marketQuestion?: string
 ) {
   const { address } = useAccount();
@@ -45,7 +50,7 @@ export function useCancelSwap(
   const [signOpen, setSignOpen] = useState(false);
   // `account`: the wallet the calls were built for; the modal never sends from another one.
   const [signing, setSigning] = useState<{
-    action: PendingTxAction;
+    action: OrderTxAction;
     calls: TxCall[];
     account: Address;
   } | null>(null);
@@ -63,16 +68,19 @@ export function useCancelSwap(
   const refreshOrders = () => queryClient.invalidateQueries({ queryKey: ordersQueryKey(address) });
 
   const orderId = order?.numericId;
-  const pendingCreate = usePendingTx(address, orderId, "create");
-  const pendingCancel = usePendingTx(address, orderId, "cancel");
-  const pendingWithdraw = usePendingTx(address, orderId, "withdraw");
-  const pendingTx: PendingTxAction | null = pendingCreate
+  const pendingCreate = usePendingTx(
+    address,
+    orderId === undefined ? null : { action: "create", orderId }
+  );
+  const pendingCancel = usePendingTx(
+    address,
+    orderId === undefined ? null : { action: "cancel", orderId }
+  );
+  const pendingTx: OrderTxAction | null = pendingCreate
     ? "create"
     : pendingCancel
       ? "cancel"
-      : pendingWithdraw
-        ? "withdraw"
-        : null;
+      : null;
 
   // The server shows the result even when the user never checks back: settle the saved record.
   const phase = order?.phase;
@@ -84,7 +92,7 @@ export function useCancelSwap(
       ["cancel", pendingCancel],
     ] as const) {
       if (pending && isActionSettledByOrder(action, phase)) {
-        clearPendingTx(address, { orderId, action });
+        clearPendingTx(address, { action, orderId });
         // A modal still checking on it has nothing left to wait for: the page shows the result.
         if (signingAction === action) {
           setSignOpen(false);
@@ -103,23 +111,30 @@ export function useCancelSwap(
     setSignOpen(true);
   };
 
-  // The refund is re-read right before building the removal: the poller may have just pulled funds.
+  // The refund is read from the chain right before building the removal. Funds the poller pulls
+  // after that stay in the shed and show up as withdrawable once the order is removed.
   const buildRemoval = async (orderHash: Hex, account: Address): Promise<TxCall[]> => {
     if (order?.ownerType !== "cowshed") return removeOrderCalls(orderHash);
-    const refund = (await shedFunds.refetch()).data?.refund ?? 0n;
+    // A withdrawal of this token may still execute: refunding too could pay the same funds twice.
+    const withdrawing = readPendingTx(account, { action: "withdraw", token: order.sellToken });
+    const refund = withdrawing ? 0n : await shedFunds.freshRefundOnRemoval(order);
     return removeOrderCalls(orderHash, { account, sellToken: order.sellToken, refund });
   };
 
-  const openSigning = async (action: "cancel" | "withdraw", orderHash: Hex) => {
+  const openCancelSigning = async (orderHash: Hex) => {
     if (!address) return;
-    setSigning({ action, calls: await buildRemoval(orderHash, address), account: address });
+    setSigning({
+      action: "cancel",
+      calls: await buildRemoval(orderHash, address),
+      account: address,
+    });
     setSignOpen(true);
   };
 
   const applyOutcome = async (outcome: CancelOutcome) => {
     switch (outcome.kind) {
       case "remove_on_chain":
-        await openSigning("cancel", outcome.orderHash);
+        await openCancelSigning(outcome.orderHash);
         return;
       case "confirming":
         setError(CONFIRMING_ERROR);
@@ -149,18 +164,6 @@ export function useCancelSwap(
     }
   };
 
-  const withdraw = async () => {
-    if (!order?.orderHash || pending) return;
-    setError(null);
-    try {
-      await openSigning("withdraw", order.orderHash);
-    } catch (err) {
-      setError(
-        `Couldn't prepare the withdrawal. ${getErrorMessage(err, "Try again in a moment.")}`
-      );
-    }
-  };
-
   const onConfirmed = async () => {
     if (!order) return;
     if (signing?.action === "create") {
@@ -168,12 +171,8 @@ export function useCancelSwap(
       void refreshOrders();
       return;
     }
-    if (signing?.action === "withdraw") {
-      closeSignModal();
-      void shedFunds.refetch();
-      return;
-    }
     setRemovedOnChain(true);
+    void shedFunds.refetch();
     const outcome = await finalizeRemoval(order.numericId);
     closeSignModal();
     void refreshOrders();
@@ -192,10 +191,9 @@ export function useCancelSwap(
     [order, marketQuestion]
   );
 
-  const summaries: Record<PendingTxAction, ReactNode> = {
+  const summaries: Record<OrderTxAction, ReactNode> = {
     create: <>Create your swap</>,
     cancel: cancelSummary,
-    withdraw: <>Withdraw your funds back to your wallet</>,
   };
 
   const modalProps = order &&
@@ -212,7 +210,6 @@ export function useCancelSwap(
 
   return {
     cancel,
-    withdraw,
     pending: pending || removedOnChain,
     pendingTx,
     checkStatus,
