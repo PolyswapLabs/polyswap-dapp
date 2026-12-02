@@ -12,6 +12,15 @@ export function describeError(error: unknown): string {
   return typeof message === "string" && message ? message.split("\n", 1)[0]! : "unknown error";
 }
 
+/** Preserve the provider's error reason without logging the RPC URL or request body. */
+export function describeRpcError(error: unknown): string {
+  const summary = describeError(error ?? {});
+  const details = (error as { details?: unknown } | null | undefined)?.details;
+  const reason = typeof details === "string" ? details.split("\n", 1)[0] : undefined;
+  const description = reason && reason !== summary ? `${summary} ${reason}` : summary;
+  return description.replace(/(?:https?|wss?):\/\/[^\s'"<>]+/gi, "[redacted URL]");
+}
+
 function toReportableError(error: unknown): Error {
   if (!(error instanceof Error)) return new Error(String(error).slice(0, 1_000));
 

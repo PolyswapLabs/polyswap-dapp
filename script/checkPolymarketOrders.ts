@@ -7,6 +7,7 @@ import { resilientHttp } from "../src/shared/rpc/resilientHttp";
 import { getPolymarketOrderService } from "../src/backend/polymarket/clob";
 import { PolymarketInventory, sharesFromBalance } from "../src/backend/polymarket/inventory";
 import { createLogger } from "../src/backend/logger";
+import { describeRpcError } from "../src/backend/errorReporting";
 import { toPrivateKeyHex } from "../src/backend/utils/env";
 
 const log = createLogger("check-orders");
@@ -27,7 +28,9 @@ for (const order of await service.getOpenOrders()) {
 }
 for (const position of await new PolymarketInventory(client, owner).read({
   onScanError: (error, protocolVersion) =>
-    log.warn(`Position transfer scan failed (${protocolVersion ?? "block number"}):`, error),
+    log.warn(
+      `Position transfer scan failed (${protocolVersion ?? "block number"}): ${describeRpcError(error)}`
+    ),
 })) {
   log.info(
     `${position.protocolVersion} ${position.assetId}: ${sharesFromBalance(position.balance)} shares; ${position.metadata?.title ?? "unindexed"}`

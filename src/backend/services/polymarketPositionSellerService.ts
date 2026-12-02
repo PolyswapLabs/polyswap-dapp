@@ -3,6 +3,7 @@ import type { SecureClient } from "@polymarket/client";
 import type { Address } from "viem";
 import { getPolymarketOrderService, type PolymarketOrderService } from "@/backend/polymarket/clob";
 import { orderRepository } from "@/backend/db/orderRepository";
+import { describeRpcError } from "@/backend/errorReporting";
 import { createLogger } from "../logger";
 import {
   PolymarketInventory,
@@ -124,7 +125,9 @@ export class PolymarketPositionSellerService {
         log.warn("Position API unavailable; using on-chain position discovery:", error);
       },
       onScanError: (error, protocolVersion) =>
-        log.warn(`Position transfer scan failed (${protocolVersion ?? "block number"}):`, error),
+        log.warn(
+          `Position transfer scan failed (${protocolVersion ?? "block number"}): ${describeRpcError(error)}`
+        ),
     });
     const openSells = new Set<string>(
       (await service.getOpenOrders())

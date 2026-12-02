@@ -4,6 +4,7 @@ import type { PublicClient } from "viem";
 import { PolymarketInventory } from "@/backend/polymarket/inventory";
 import { PolymarketDataClient } from "@/backend/polymarket/data";
 import { getPolymarketContracts } from "@/backend/polymarket/config";
+import { describeRpcError } from "@/backend/errorReporting";
 import { account } from "./fixtures";
 
 test("inventory reads the correct ledger and discovers batch transfers during API lag", async () => {
@@ -181,4 +182,13 @@ test("block-number failure still checks API holdings in both ledgers", async () 
     })),
     [{ assetId: "99", protocolVersion: "v2", balance: 1_000_000n }]
   );
+});
+
+test("RPC scan warnings preserve the provider reason and redact credential URLs", () => {
+  const error = {
+    shortMessage: "RPC Request failed.",
+    message: "Endpoint https://rpc.example/private-key",
+    details: "Range rejected by https://rpc.example/private-key\nRequest body: internal",
+  };
+  assert.equal(describeRpcError(error), "RPC Request failed. Range rejected by [redacted URL]");
 });
