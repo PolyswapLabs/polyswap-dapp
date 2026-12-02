@@ -16,7 +16,7 @@
 import type { Hex } from "viem";
 import {
   createCowAppData,
-  registerAndConfirmCowAppData,
+  registerCowAppData,
   type CowAppDataOptions,
 } from "../src/backend/services/cowAppDataService.js";
 
@@ -106,8 +106,8 @@ async function main(): Promise<void> {
     return;
   }
 
-  await registerAndConfirmCowAppData(appData, options);
-  console.log("Result        AppData registered and confirmed");
+  await registerCowAppData(appData, options);
+  console.log("Result        AppData registered");
 }
 
 main().catch((error: unknown) => {

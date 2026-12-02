@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { zeroHash, bytesToHex, keccak256, toBytes, type Hex } from "viem";
 import { createLogger } from "../logger";
+import { getRetryAt, sleep } from "../utils/httpRetry";
 import type { CowHook } from "@/shared/cowShed";
 
 const log = createLogger("cow-app-data");
@@ -10,6 +11,7 @@ const DEFAULT_APP_CODE = "PolySwap";
 const DEFAULT_TIMEOUT_MS = 5_000;
 const MIN_TIMEOUT_MS = 250;
 const MAX_TIMEOUT_MS = 30_000;
+const RETRY_DELAY_MS = 1_000;
 const APP_DATA_VERSION = "1.15.0";
 const POLYSWAP_METADATA_VERSION = "1";
 const MAX_FULL_APP_DATA_BYTES = 1_000;
@@ -125,50 +127,38 @@ function formatBody(body: unknown): string {
 }
 
 async function putAppData(url: string, appData: CowAppData, timeoutMs: number): Promise<void> {
-  const response = await fetch(url, {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ fullAppData: appData.fullAppData }),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  const payload = JSON.stringify({ fullAppData: appData.fullAppData });
+  const put = () =>
+    fetch(url, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: payload,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+  let response = await put();
+  if (response.status === 429) {
+    const now = Date.now();
+    const delayMs = getRetryAt(response.headers.get("retry-after"), now, RETRY_DELAY_MS) - now;
+    // Bound the wait on the synchronous order-creation path.
+    if (delayMs <= timeoutMs) {
+      await response.body?.cancel().catch(() => undefined);
+      await sleep(delayMs);
+      response = await put();
+    }
+  }
   const body = await responseBody(response);
 
   if (!response.ok) {
     throw new Error(`CoW AppData registration failed (${response.status}): ${formatBody(body)}`);
   }
 
-  if (
-    typeof body === "string" &&
-    isBytes32(body) &&
-    body.toLowerCase() !== appData.appDataHash.toLowerCase()
-  ) {
+  if (typeof body !== "string" || !isBytes32(body)) {
+    throw new Error(`CoW returned an invalid AppData hash: ${formatBody(body)}`);
+  }
+  if (body.toLowerCase() !== appData.appDataHash.toLowerCase()) {
     throw new Error(
       `CoW registered a different AppData hash: expected ${appData.appDataHash}, got ${body}`
-    );
-  }
-}
-
-async function confirmAppData(url: string, appData: CowAppData, timeoutMs: number): Promise<void> {
-  const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-  const body = await responseBody(response);
-
-  if (!response.ok) {
-    throw new Error(`CoW AppData confirmation failed (${response.status}): ${formatBody(body)}`);
-  }
-
-  if (
-    !body ||
-    typeof body !== "object" ||
-    !("fullAppData" in body) ||
-    body.fullAppData !== appData.fullAppData
-  ) {
-    throw new Error(`CoW returned unexpected AppData content: ${formatBody(body)}`);
-  }
-
-  const confirmedHash = keccak256(toBytes(body.fullAppData as string));
-  if (confirmedHash.toLowerCase() !== appData.appDataHash.toLowerCase()) {
-    throw new Error(
-      `Confirmed AppData hashes to ${confirmedHash}, expected ${appData.appDataHash}`
     );
   }
 }
@@ -201,8 +191,8 @@ export function createCowAppData(options: CowAppDataOptions = {}): CowAppData {
   };
 }
 
-/** Register an AppData pre-image and confirm that CoW returns the exact same content. */
-export async function registerAndConfirmCowAppData(
+/** Register an AppData pre-image and verify the hash returned by CoW. */
+export async function registerCowAppData(
   appData: CowAppData,
   options: CowAppDataOptions = {}
 ): Promise<void> {
@@ -210,30 +200,33 @@ export async function registerAndConfirmCowAppData(
   const timeoutMs = resolveTimeoutMs(options.timeoutMs);
   const url = `${apiBase}/api/v1/app_data/${appData.appDataHash}`;
 
+  const documentHash = keccak256(toBytes(appData.fullAppData));
+  if (documentHash.toLowerCase() !== appData.appDataHash.toLowerCase()) {
+    throw new Error(`AppData hashes to ${documentHash}, expected ${appData.appDataHash}`);
+  }
   await putAppData(url, appData, timeoutMs);
-  await confirmAppData(url, appData, timeoutMs);
 }
 
-/** Create, register, and confirm a unique AppData and return its hash. Throws on any failure. */
+/** Create and register a unique AppData and return its hash. Throws on any failure. */
 export async function createRegisteredCowAppDataHash(
   options: CowAppDataOptions = {}
 ): Promise<Hex> {
   const appData = createCowAppData(options);
-  await registerAndConfirmCowAppData(appData, options);
-  log.info(`registered and confirmed AppData ${appData.appDataHash}`);
+  await registerCowAppData(appData, options);
+  log.info(`registered AppData ${appData.appDataHash}`);
   return appData.appDataHash;
 }
 
 /**
- * Return a confirmed unique hash for a new order. If registration cannot be
- * confirmed, return APP_DATA from the environment (zero by default).
+ * Return a registered unique hash for a new order, or APP_DATA from the
+ * environment (zero by default) if registration fails.
  */
 export async function createCowAppDataHashOrDefault(options: CowAppDataOptions = {}): Promise<Hex> {
   try {
     return await createRegisteredCowAppDataHash(options);
   } catch (error) {
     const fallback = configuredDefaultAppData();
-    log.warn(`could not register and confirm a unique AppData; using default ${fallback}`, error);
+    log.warn(`could not register a unique AppData; using default ${fallback}`, error);
     return fallback;
   }
 }
