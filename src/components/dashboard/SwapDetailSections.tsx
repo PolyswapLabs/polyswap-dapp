@@ -4,7 +4,7 @@ import { Button } from "@/components/primitives/Button";
 import { BackLink, DefinitionRow, ErrorAlert } from "@/components/primitives/PageBlocks";
 import { Shimmer } from "@/components/primitives/Shimmer";
 import { TokenLogo } from "@/components/primitives/TokenLogo";
-import type { PendingTxAction } from "@/client/pendingTx";
+import type { OrderTxAction } from "@/client/pendingTx";
 import type { OrderViewModel } from "@/hooks/orders/orderMapper";
 import { formatDate, formatDateTime, formatNumber, formatPercent } from "@/utils/format";
 import { polymarketEventUrl } from "@/utils/links";
@@ -20,7 +20,7 @@ interface SwapHeaderProps {
   confirming: boolean;
   cancelPending: boolean;
   /** The order action whose transaction was sent but has no known outcome yet. */
-  pendingTx: PendingTxAction | null;
+  pendingTx: OrderTxAction | null;
   cancelError: string | null;
   cancelNotice: string | null;
   onCancel: () => void;
@@ -40,92 +40,77 @@ export function SwapHeader({
   onCancel,
   onCheckStatus,
 }: SwapHeaderProps) {
-  const button = cancelButton(confirming, cancelPending, pendingTx);
+  const checkStatusLabel = pendingTx ? CHECK_STATUS_LABEL[pendingTx] : null;
+  const isConfirmingOnChain = confirming && !checkStatusLabel;
+
   return (
     <div className="border-b border-ink pb-6 lg:pb-8">
-      <BackLink href="/dashboard">Back to my swaps</BackLink>
-      <div className="mt-3 flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-start gap-3">
-            {isTitlePending ? (
-              <Shimmer className="h-16 max-w-3xl flex-1 sm:h-20" />
-            ) : (
-              <h1 className="max-w-4xl font-serif text-2xl leading-tight text-balance sm:text-3xl lg:text-[40px]">
-                {marketQuestion ?? order.nickname}
-              </h1>
-            )}
-            <span className="mt-1 shrink-0">
-              <Status
-                kind={order.status}
-                className="min-h-8 px-3 text-xs sm:min-h-9 sm:px-4 sm:text-[13px]"
-              />
-            </span>
-          </div>
-          <p className="mt-2 text-xs text-ink-3 sm:text-sm">
-            {marketQuestion ? <>{order.nickname} · </> : null}
-            <span className="num">
+      <div className="flex items-center justify-between gap-3">
+        <BackLink href="/dashboard">Back to my swaps</BackLink>
+        <Status
+          kind={order.status}
+          className="min-h-8 shrink-0 px-3 text-xs sm:min-h-9 sm:px-4 sm:text-[13px]"
+        />
+      </div>
+      <div className="mt-4 sm:mt-5">
+        {isTitlePending ? (
+          <Shimmer className="h-16 max-w-3xl sm:h-20" />
+        ) : (
+          <h1 className="max-w-4xl font-serif text-2xl leading-tight text-pretty wrap-break-word min-[360px]:text-[28px] sm:text-3xl lg:text-[40px]">
+            {marketQuestion ?? order.nickname}
+          </h1>
+        )}
+      </div>
+      <div className="mt-3 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div className="min-w-0">
+          {marketQuestion && <p className="font-medium wrap-break-word">{order.nickname}</p>}
+          <div className="flex flex-wrap gap-x-3 gap-y-1 text-sm text-ink-3">
+            <span className="num wrap-anywhere">
               {formatNumber(order.sellAmount, 2)} {order.sellSymbol}
-            </span>{" "}
-            · expires {formatDate(order.endTime)}
-          </p>
-          <OrderErrorNotice order={order} />
+            </span>
+            <span>Expires {formatDate(order.endTime)}</span>
+          </div>
         </div>
         {cancellable && (
-          <div className="flex flex-col items-end gap-1">
-            <Button
-              variant="ink"
-              size="md"
-              disabled={button.disabled}
-              onClick={button.checksStatus ? onCheckStatus : onCancel}
-            >
-              {button.pulse ? (
-                <span aria-hidden className="pulse-dot size-1.5 rounded-full bg-paper" />
-              ) : (
-                <Icon.trash size={14} aria-hidden />
-              )}
-              {button.label}
-            </Button>
-            {confirming && pendingTx !== "create" && (
-              <p className="max-w-56 text-right text-xs text-ink-3">
-                You can cancel once your transaction is confirmed.
-              </p>
+          <div className="flex min-w-0 flex-col gap-2 sm:max-w-72 sm:shrink-0">
+            {!isConfirmingOnChain && (
+              <Button
+                className="max-w-full self-end text-left"
+                disabled={!checkStatusLabel && cancelPending}
+                onClick={checkStatusLabel ? onCheckStatus : onCancel}
+              >
+                {checkStatusLabel ? (
+                  <span aria-hidden className="pulse-dot size-1.5 shrink-0 rounded-full bg-paper" />
+                ) : (
+                  <Icon.trash size={14} className="shrink-0" aria-hidden />
+                )}
+                {checkStatusLabel ?? (cancelPending ? "Cancelling…" : "Cancel swap")}
+              </Button>
+            )}
+            {confirming && (
+              <div role="status" className="border-l border-warn pl-3 text-sm">
+                {isConfirmingOnChain && <p className="font-medium">Confirming on-chain</p>}
+                <p className="text-ink-3">You can cancel after confirmation.</p>
+              </div>
             )}
             {cancelNotice && (
-              <p role="status" className="max-w-56 text-right text-xs text-ink-3">
+              <p role="status" className="text-right text-sm text-ink-3">
                 {cancelNotice}
               </p>
             )}
           </div>
         )}
       </div>
+      <OrderErrorNotice order={order} />
       {cancelError && <ErrorAlert className="mt-4 px-4 py-3 text-sm">{cancelError}</ErrorAlert>}
     </div>
   );
 }
 
-const CHECK_STATUS_LABEL: Partial<Record<PendingTxAction, string>> = {
+const CHECK_STATUS_LABEL: Record<OrderTxAction, string> = {
   create: "Creation pending · Check status",
   cancel: "Cancellation pending · Check status",
 };
-
-/** A pending creation or cancellation turns the button into a way back to its transaction. */
-function cancelButton(
-  confirming: boolean,
-  cancelPending: boolean,
-  pendingTx: PendingTxAction | null
-): { label: string; disabled: boolean; checksStatus: boolean; pulse: boolean } {
-  const checkLabel = pendingTx ? CHECK_STATUS_LABEL[pendingTx] : undefined;
-  if (checkLabel) return { label: checkLabel, disabled: false, checksStatus: true, pulse: true };
-  if (confirming) {
-    return { label: "Confirming on-chain…", disabled: true, checksStatus: false, pulse: true };
-  }
-  return {
-    label: cancelPending ? "Cancelling…" : "Cancel swap",
-    disabled: cancelPending,
-    checksStatus: false,
-    pulse: false,
-  };
-}
 
 export function RetryNote({ retryAt }: { retryAt: number | null }) {
   if (retryAt === null || retryAt <= Math.floor(Date.now() / 1000)) return null;
