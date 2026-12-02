@@ -76,15 +76,14 @@ function readQuote(json: unknown): CowQuote {
 }
 
 /** Callers validate the params: see `toQuoteParams` in useSwapEstimates. */
-export async function fetchCowQuote({
-  sellToken,
-  buyToken,
-  sellAmount,
-  userAddress,
-}: CowQuoteParams): Promise<CowQuote> {
+export async function fetchCowQuote(
+  { sellToken, buyToken, sellAmount, userAddress }: CowQuoteParams,
+  signal?: AbortSignal
+): Promise<CowQuote> {
   const res = await fetch(COW_QUOTE_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    signal,
     body: JSON.stringify({
       sellToken: toQuotableToken(sellToken),
       buyToken: toQuotableToken(buyToken),

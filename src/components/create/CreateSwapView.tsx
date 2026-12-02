@@ -85,14 +85,16 @@ export function CreateSwapView({ marketId }: Props) {
     );
   }
 
+  const waitingForSlippageQuote = state.slippagePct !== "auto" && estimates.isQuotePending;
   const review: ReviewAction = {
     disabled:
       orderCreationDisabled ||
       postOnlyBlocked ||
       !derived.isValid ||
       isPreparingTx ||
+      waitingForSlippageQuote ||
       estimates.isQuoteError,
-    label: reviewButtonLabel(orderCreationDisabled, isPreparingTx),
+    label: reviewButtonLabel(orderCreationDisabled, isPreparingTx, waitingForSlippageQuote),
     onClick: () => void submit(),
   };
 
@@ -163,9 +165,14 @@ export function CreateSwapView({ marketId }: Props) {
   );
 }
 
-function reviewButtonLabel(orderCreationDisabled: boolean, isPreparingTx: boolean): string {
+function reviewButtonLabel(
+  orderCreationDisabled: boolean,
+  isPreparingTx: boolean,
+  waitingForSlippageQuote: boolean
+): string {
   if (orderCreationDisabled) return "Order creation paused";
-  return isPreparingTx ? "Preparing…" : "Review and sign";
+  if (isPreparingTx) return "Preparing…";
+  return waitingForSlippageQuote ? "Getting quote…" : "Review and sign";
 }
 
 interface ReviewAction {
