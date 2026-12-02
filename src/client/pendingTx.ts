@@ -38,6 +38,14 @@ export type PendingTx = PendingTxTarget & {
   ts: number;
 };
 
+/** Original creation calls, kept separately from any broadcast transaction. */
+export interface CreationSigning {
+  orderHash: Hash;
+  calls: TxCall[];
+  ts: number;
+  confirmed?: true;
+}
+
 /**
  * A record this old is dropped without an outcome and the frontend stops tracking it: the same
  * limit after which the listener deletes a draft that never confirmed.
@@ -77,15 +85,23 @@ function isTarget(value: Record<string, unknown>): boolean {
 
 type StoredCall = { to: Address; data?: Hex; value?: string; label?: string };
 type StoredPendingTx = Omit<PendingTx, "calls"> & { calls: StoredCall[] };
+type StoredCreationSigning = Omit<CreationSigning, "calls"> & { calls: StoredCall[] };
+
+function storeCalls(calls: TxCall[]): StoredCall[] {
+  return calls.map(({ value, ...call }) =>
+    value === undefined ? call : { ...call, value: value.toString() }
+  );
+}
+
+function restoreCalls(calls: StoredCall[]): TxCall[] {
+  return calls.map(({ value, ...call }) =>
+    value === undefined ? call : { ...call, value: BigInt(value) }
+  );
+}
 
 /** Call values are bigints, which JSON can't hold: they're stored as decimal strings. */
 export function serializePendingTx(tx: PendingTx): string {
-  const stored: StoredPendingTx = {
-    ...tx,
-    calls: tx.calls.map(({ value, ...call }) =>
-      value === undefined ? call : { ...call, value: value.toString() }
-    ),
-  };
+  const stored: StoredPendingTx = { ...tx, calls: storeCalls(tx.calls) };
   return JSON.stringify(stored);
 }
 
@@ -148,9 +164,7 @@ export function parsePendingTx(raw: string): PendingTx | null {
   // The target fields were checked by isTarget above.
   return {
     ...parsed,
-    calls: parsed.calls.map(({ value, ...call }) =>
-      value === undefined ? call : { ...call, value: BigInt(value) }
-    ),
+    calls: restoreCalls(parsed.calls),
   } as PendingTx;
 }
 
@@ -205,6 +219,68 @@ export function writePendingTx(tx: PendingTx): void {
 
 export function clearPendingTx(account: Address, target: PendingTxTarget): void {
   const key = storageKey(account, target);
+  if (localStorage.getItem(key) === null) return;
+  localStorage.removeItem(key);
+  notify();
+}
+
+function creationSigningKey(account: Address, orderId: number): string {
+  return `${storageKey(account, { action: "create", orderId })}.signing`;
+}
+
+export function readCreationSigningSnapshot(account: Address, orderId: number): string | null {
+  return localStorage.getItem(creationSigningKey(account, orderId));
+}
+
+export function parseCreationSigning(raw: string | null): CreationSigning | null {
+  if (raw === null) return null;
+  try {
+    const saved = JSON.parse(raw) as StoredCreationSigning | null;
+    if (
+      !saved ||
+      typeof saved.orderHash !== "string" ||
+      !HASH.test(saved.orderHash) ||
+      !Number.isFinite(saved.ts) ||
+      Date.now() - saved.ts > PENDING_TX_MAX_AGE_MS ||
+      (saved.confirmed !== undefined && saved.confirmed !== true) ||
+      !Array.isArray(saved.calls) ||
+      saved.calls.length === 0 ||
+      !saved.calls.every(
+        (call) =>
+          isStoredCall(call) &&
+          ADDRESS.test(call.to) &&
+          (call.data === undefined || /^0x(?:[\da-f]{2})*$/i.test(call.data)) &&
+          (call.label === undefined || typeof call.label === "string")
+      )
+    ) {
+      return null;
+    }
+    return { ...saved, calls: restoreCalls(saved.calls) };
+  } catch {
+    return null;
+  }
+}
+
+export function writeCreationSigning(
+  account: Address,
+  orderId: number,
+  signing: CreationSigning
+): void {
+  localStorage.setItem(
+    creationSigningKey(account, orderId),
+    JSON.stringify({ ...signing, calls: storeCalls(signing.calls) })
+  );
+  notify();
+}
+
+export function confirmCreationSigning(account: Address, target: PendingTxTarget): void {
+  if (target.action !== "create") return;
+  const signing = parseCreationSigning(readCreationSigningSnapshot(account, target.orderId));
+  if (signing) writeCreationSigning(account, target.orderId, { ...signing, confirmed: true });
+}
+
+export function clearCreationSigning(account: Address, orderId: number): void {
+  const key = creationSigningKey(account, orderId);
   if (localStorage.getItem(key) === null) return;
   localStorage.removeItem(key);
   notify();

@@ -3,23 +3,42 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useAccount } from "wagmi";
+import { useAccount, usePublicClient } from "wagmi";
+import { polygon } from "wagmi/chains";
 import { ordersQueryKey } from "@/hooks/useOrders";
 import type { OrderViewModel } from "@/hooks/orders/orderMapper";
 import { getOrderById } from "@/client/api/polyswapApi";
-import type { Address, Hex } from "viem";
+import { erc20Abi, parseAbi, type Address, type Hex } from "viem";
 import { planCancel, removeOrderCalls, type CancelOutcome } from "@/client/orders/cancelSwap";
 import { finalizeRemoval } from "@/client/orders/finalizeRemoval";
+import { resumeCowShedCalls } from "@/client/orders/createOrder";
 import {
+  clearCreationSigning,
   clearPendingTx,
+  confirmCreationSigning,
   isActionSettledByOrder,
+  parseCreationSigning,
+  readCreationSigningSnapshot,
   readPendingTx,
   type OrderTxAction,
 } from "@/client/pendingTx";
-import { usePendingTx } from "@/hooks/usePendingTx";
+import { useCreationSigning, usePendingTx } from "@/hooks/usePendingTx";
 import type { TxCall } from "@/client/tx";
 import type { useCowShedFunds } from "@/hooks/useCowShedFunds";
 import { getErrorMessage } from "@/utils/errors";
+import { COMPOSABLE_COW } from "@/shared/contracts";
+import { COMPOSABLE_COW_POLLER } from "@/shared/cowShed";
+import { useRuntimeConfig } from "@/components/providers/RuntimeConfigProvider";
+
+const AUTHORIZATION_ABI = parseAbi(["function singleOrders(address, bytes32) view returns (bool)"]);
+
+export type DraftSigningState =
+  | "ready"
+  | "submitted"
+  | "confirmed"
+  | "unavailable"
+  | "expired"
+  | "paused";
 
 const REMOVAL_PENDING_NOTICE = "Cancelled on-chain. The swap's status updates within a minute.";
 const CONFIRMING_ERROR = "This swap is still being confirmed on-chain. Try again in a few seconds.";
@@ -45,6 +64,8 @@ export function useCancelSwap(
   marketQuestion?: string
 ) {
   const { address } = useAccount();
+  const publicClient = usePublicClient({ chainId: polygon.id });
+  const { orderCreationDisabled } = useRuntimeConfig();
   const router = useRouter();
   const queryClient = useQueryClient();
   const [signOpen, setSignOpen] = useState(false);
@@ -55,6 +76,7 @@ export function useCancelSwap(
     account: Address;
   } | null>(null);
   const [pending, setPending] = useState(false);
+  const [resuming, setResuming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   // Set once remove() has executed: the cancel stays disabled so it is never sent twice.
@@ -68,6 +90,11 @@ export function useCancelSwap(
   const refreshOrders = () => queryClient.invalidateQueries({ queryKey: ordersQueryKey(address) });
 
   const orderId = order?.numericId;
+  const savedCreation = useCreationSigning(address, orderId);
+  const creation =
+    savedCreation && savedCreation.orderHash.toLowerCase() === order?.orderHash?.toLowerCase()
+      ? savedCreation
+      : null;
   const pendingCreate = usePendingTx(
     address,
     orderId === undefined ? null : { action: "create", orderId }
@@ -84,9 +111,24 @@ export function useCancelSwap(
 
   // The server shows the result even when the user never checks back: settle the saved record.
   const phase = order?.phase;
+  let draftSigning: DraftSigningState | null = null;
+  if (order && phase === "draft") {
+    if (pendingCreate) draftSigning = "submitted";
+    else if (creation?.confirmed) draftSigning = "confirmed";
+    else if (order.endTime.getTime() <= Date.now()) draftSigning = "expired";
+    else if (orderCreationDisabled) draftSigning = "paused";
+    else draftSigning = creation ? "ready" : "unavailable";
+  }
   const signingAction = signing?.action;
   useEffect(() => {
     if (!address || orderId === undefined || !phase) return;
+    if (phase !== "draft") {
+      if (savedCreation) clearCreationSigning(address, orderId);
+      if (signingAction === "create") {
+        setSignOpen(false);
+        setSigning(null);
+      }
+    }
     for (const [action, pending] of [
       ["create", pendingCreate],
       ["cancel", pendingCancel],
@@ -100,15 +142,90 @@ export function useCancelSwap(
         }
       }
     }
-  }, [address, orderId, phase, pendingCreate, pendingCancel, signingAction]);
+  }, [address, orderId, phase, savedCreation, pendingCreate, pendingCancel, signingAction]);
 
   /** Opens the signing modal on the order's pending transaction, to check on it. */
   const checkStatus = () => {
     if (!pendingTx) return;
     setError(null);
     if (!address) return;
-    setSigning({ action: pendingTx, calls: [], account: address });
+    const legacyCreationCalls =
+      pendingTx === "create" &&
+      !creation &&
+      !orderCreationDisabled &&
+      order &&
+      order.endTime.getTime() > Date.now()
+        ? pendingCreate?.calls
+        : undefined;
+    setSigning({ action: pendingTx, calls: legacyCreationCalls ?? [], account: address });
     setSignOpen(true);
+  };
+
+  const resumeSigning = async () => {
+    if (!address || !order || draftSigning !== "ready" || resuming) return;
+    const target = { action: "create" as const, orderId: order.numericId };
+    setError(null);
+    setResuming(true);
+    try {
+      const creation = parseCreationSigning(readCreationSigningSnapshot(address, order.numericId));
+      if (!creation || creation.confirmed) {
+        throw new Error("This draft can no longer be signed. Check its current status.");
+      }
+      if (!publicClient) throw new Error("Could not connect to Polygon. Try again in a moment.");
+      const current = await getOrderById(order.numericId);
+      if (
+        current?.status !== "draft" ||
+        current.order_hash?.toLowerCase() !== creation.orderHash.toLowerCase() ||
+        new Date(current.end_time).getTime() <= Date.now()
+      ) {
+        void refreshOrders();
+        throw new Error("This draft has changed or expired. Check its current status.");
+      }
+
+      const [authorized, allowance] = await Promise.all([
+        publicClient.readContract({
+          address: COMPOSABLE_COW,
+          abi: AUTHORIZATION_ABI,
+          functionName: "singleOrders",
+          args: [order.owner, creation.orderHash],
+        }),
+        order.ownerType === "cowshed"
+          ? publicClient.readContract({
+              address: order.sellToken,
+              abi: erc20Abi,
+              functionName: "allowance",
+              args: [address, COMPOSABLE_COW_POLLER],
+            })
+          : null,
+      ]);
+      if (authorized) {
+        confirmCreationSigning(address, target);
+        void refreshOrders();
+        return;
+      }
+
+      const setup = creation.calls.at(-1);
+      const calls =
+        allowance !== null && setup
+          ? resumeCowShedCalls(
+              setup,
+              order.sellToken,
+              order.sellSymbol,
+              order.sellAmountWei,
+              allowance
+            )
+          : creation.calls;
+      setSigning({
+        action: "create",
+        calls: readPendingTx(address, target) ? [] : calls,
+        account: address,
+      });
+      setSignOpen(true);
+    } catch (err) {
+      setError(getErrorMessage(err, "Couldn't resume signing. Try again in a moment."));
+    } finally {
+      setResuming(false);
+    }
   };
 
   // The refund is read from the chain right before building the removal. Funds the poller pulls
@@ -213,6 +330,9 @@ export function useCancelSwap(
     pending: pending || removedOnChain,
     pendingTx,
     checkStatus,
+    draftSigning,
+    resumeSigning,
+    resuming,
     error,
     notice,
     modalProps,

@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Address, Hex } from "viem";
+import { decodeFunctionData, erc20Abi, maxUint256, type Address, type Hex } from "viem";
 import {
   buildCowShedCalls,
   buildSafeCalls,
   computeMinBuyAmount,
   deadlineFromExpiry,
+  resumeCowShedCalls,
   toWei,
 } from "@/client/orders/createOrder";
 import { toTxCall } from "@/client/tx";
+import { COMPOSABLE_COW_POLLER } from "@/shared/cowShed";
 
 const tx = (to: string, value = "0") => ({ to: to as Address, data: "0x01" as Hex, value });
 
@@ -94,4 +96,19 @@ test("buildCowShedCalls sends only the setup once the poller is approved", () =>
     ),
     ["Set up your CoW Shed and create the swap"]
   );
+});
+
+test("resuming a CoW Shed draft uses the current allowance and preserves its original setup", () => {
+  const token: Address = "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174";
+  const setup = toTxCall(cowShedOrder.setupTx);
+  assert.deepEqual(resumeCowShedCalls(setup, token, "USDC", 10n, 10n), [setup]);
+
+  const [approval, retriedSetup] = resumeCowShedCalls(setup, token, "USDC", 10n, 9n);
+  assert.equal(approval?.to, token);
+  assert.ok(approval?.data);
+  assert.deepEqual(decodeFunctionData({ abi: erc20Abi, data: approval.data }), {
+    functionName: "approve",
+    args: [COMPOSABLE_COW_POLLER, maxUint256],
+  });
+  assert.equal(retriedSetup, setup);
 });

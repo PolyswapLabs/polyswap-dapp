@@ -3,14 +3,25 @@
 import { useMemo, useSyncExternalStore } from "react";
 import type { Address } from "viem";
 import {
+  parseCreationSigning,
   pendingTxTargetFromKey,
   pendingTxTargetKey,
   readPendingTxSnapshot,
+  readCreationSigningSnapshot,
   subscribePendingTxs,
   validPendingTx,
   type PendingTx,
   type PendingTxTarget,
 } from "@/client/pendingTx";
+
+export function useCreationSigning(address: Address | undefined, orderId: number | undefined) {
+  const raw = useSyncExternalStore(
+    subscribePendingTxs,
+    () => (address && orderId !== undefined ? readCreationSigningSnapshot(address, orderId) : null),
+    () => null
+  );
+  return useMemo(() => parseCreationSigning(raw), [raw]);
+}
 
 /** An account's pending transaction for `target`, kept in sync with storage. */
 export function usePendingTx(

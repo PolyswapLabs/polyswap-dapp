@@ -11,7 +11,8 @@ import type { TxCall, TxFlow } from "@/client/tx";
 export function useTxSignModalFlow(
   { state, send, reset, hasPending, forget }: TxFlow,
   calls: TxCall[],
-  open: boolean
+  open: boolean,
+  creationLock?: string
 ) {
   // React state is not a synchronous mutex: two clicks can observe the same
   // state before the component renders again. Keep an imperative guard so the
@@ -38,11 +39,18 @@ export function useTxSignModalFlow(
 
     actionInFlightRef.current = true;
     try {
-      await send(calls);
+      if (creationLock && navigator.locks) {
+        // A second tab should never request the same wallet signature while the first is running.
+        await navigator.locks.request(creationLock, { ifAvailable: true }, async (lock) => {
+          if (lock) await send(calls);
+        });
+      } else {
+        await send(calls);
+      }
     } finally {
       actionInFlightRef.current = false;
     }
-  }, [send, calls]);
+  }, [send, calls, creationLock]);
 
   // A transaction is already pending for this action: check on it instead of asking to sign.
   useEffect(() => {

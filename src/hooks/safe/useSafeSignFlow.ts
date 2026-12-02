@@ -12,6 +12,9 @@ import { toFailurePhase, type SafeSignPhase } from "./safeTxState";
 import { encodeMultiSend } from "@/client/safe/multiSend";
 import {
   clearPendingTx,
+  confirmCreationSigning,
+  parseCreationSigning,
+  readCreationSigningSnapshot,
   pendingTxTargetFromKey,
   pendingTxTargetKey,
   readPendingTx,
@@ -112,6 +115,16 @@ export function useSafeSignFlow(targetArg: PendingTxTarget, safeAddress: Address
           setTracking(true);
           return;
         }
+        if (target.action === "create") {
+          if (calls.length === 0) return;
+          if (
+            parseCreationSigning(readCreationSigningSnapshot(safeAddress, target.orderId))
+              ?.confirmed
+          ) {
+            setState({ phase: "error", message: "This swap has already been confirmed on-chain." });
+            return;
+          }
+        }
         setState({ phase: "wallet" });
         const proposal = await submitSafeCalls(calls);
         writePendingTx({
@@ -182,6 +195,7 @@ export function useSafeSignFlow(targetArg: PendingTxTarget, safeAddress: Address
         setState({ phase: "awaitingExecution", safeTxHash });
         break;
       case "executed":
+        confirmCreationSigning(safeAddress, target);
         settle();
         setState({ phase: "success", safeTxHash, onChainHash: txStatus.onChainHash });
         break;

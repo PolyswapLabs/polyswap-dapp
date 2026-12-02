@@ -24,6 +24,7 @@ export function SwapRow({ order }: Props) {
     currentOdds,
   } = useOrderOddsSeries(order);
   const marketQuestion = market?.question ?? order.nickname;
+  const status = order.phase === "draft" ? "draft" : order.status;
 
   if (isPending) {
     return <SwapRowSkeleton href={`/dashboard/${order.id}`} order={order} />;
@@ -45,11 +46,12 @@ export function SwapRow({ order }: Props) {
         <div className="min-w-0">
           <div className="flex items-center gap-3">
             <p className="truncate font-serif text-lg leading-tight">{marketQuestion}</p>
-            <Status kind={order.status} />
+            <Status kind={status} />
           </div>
           <p className="mt-1 truncate text-xs text-ink-3">
             {order.nickname}
-            {order.status === "waiting" &&
+            {order.phase === "live" &&
+              order.status === "waiting" &&
               ` · ${formatPointsAway(currentOdds, order.threshold)} away`}
           </p>
         </div>
@@ -77,7 +79,7 @@ export function SwapRow({ order }: Props) {
       {/* Mobile: stacked card */}
       <div className="flex flex-col gap-3 px-4 py-4 sm:px-6 lg:hidden">
         <div className="flex items-center justify-between gap-3">
-          <Status kind={order.status} />
+          <Status kind={status} />
           <span className="num text-xs text-ink-3">
             {formatPercent(currentOdds)} / {formatPercent(order.threshold)}
           </span>
@@ -95,7 +97,8 @@ export function SwapRow({ order }: Props) {
             <p className="line-clamp-2 font-serif text-base leading-tight">{marketQuestion}</p>
             <p className="mt-1 text-xs text-ink-3">
               {order.nickname}
-              {order.status === "waiting" &&
+              {order.phase === "live" &&
+                order.status === "waiting" &&
                 ` · ${formatPointsAway(currentOdds, order.threshold)} away`}
             </p>
           </div>
@@ -126,6 +129,7 @@ export function SwapRow({ order }: Props) {
  * market-dependent question, dial, chart and odds badge load.
  */
 function SwapRowSkeleton({ href, order }: { href: string; order: OrderViewModel }) {
+  const status = order.phase === "draft" ? "draft" : order.status;
   return (
     <Link href={href} className="group block border-b border-rule-soft bg-paper hover:bg-paper-2">
       <div className="hidden items-center gap-4 px-6 py-4 lg:grid lg:grid-cols-[60px_1fr_180px_220px_28px]">
@@ -133,7 +137,7 @@ function SwapRowSkeleton({ href, order }: { href: string; order: OrderViewModel 
         <div className="min-w-0">
           <div className="flex items-center gap-3">
             <Shimmer className="h-5 w-64 max-w-full" />
-            <Status kind={order.status} />
+            <Status kind={status} />
           </div>
           <Shimmer className="mt-2 h-3 w-40" />
         </div>
@@ -146,7 +150,7 @@ function SwapRowSkeleton({ href, order }: { href: string; order: OrderViewModel 
 
       <div className="flex flex-col gap-3 px-4 py-4 sm:px-6 lg:hidden">
         <div className="flex items-center justify-between gap-3">
-          <Status kind={order.status} />
+          <Status kind={status} />
           <Shimmer className="h-3 w-20" />
         </div>
         <div className="flex items-start gap-3">

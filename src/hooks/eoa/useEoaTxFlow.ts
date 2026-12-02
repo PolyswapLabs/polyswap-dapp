@@ -9,9 +9,12 @@ import { useWalletAccount } from "@/hooks/useWalletAccount";
 import { usePendingTx } from "@/hooks/usePendingTx";
 import {
   clearPendingTx,
+  confirmCreationSigning,
+  parseCreationSigning,
   pendingTxTargetFromKey,
   pendingTxTargetKey,
   readPendingTx,
+  readCreationSigningSnapshot,
   writePendingTx,
   type PendingTx,
   type PendingTxTarget,
@@ -114,9 +117,10 @@ export function useEoaTxFlow(targetArg: PendingTxTarget, account: Address): TxFl
         setState({ phase: "stalled" });
         return;
       }
+      const onChainHash = result.receipts?.at(-1)?.transactionHash;
+      if (onChainHash && result.status === "success") confirmCreationSigning(from, target);
       clearPendingTx(from, target);
       stalledRef.current = false;
-      const onChainHash = result.receipts?.at(-1)?.transactionHash;
       if (!onChainHash) {
         setState({ phase: "error", message: NOT_EXECUTED });
       } else if (result.status === "success") {
@@ -150,13 +154,17 @@ export function useEoaTxFlow(targetArg: PendingTxTarget, account: Address): TxFl
             data,
             value,
           });
-          // The nonce later proves whether a vanished transaction can still mine.
+          sent = { kind: "tx", hash };
+          save(from, calls, i, sent, ts);
+          // Record the hash first so a reload during the nonce lookup can still track it.
           const nonce = await client.getTransaction({ hash }).then(
             (tx) => tx.nonce,
             () => undefined
           );
-          sent = { kind: "tx", hash, nonce };
-          save(from, calls, i, sent, ts);
+          if (nonce !== undefined) {
+            sent = { kind: "tx", hash, nonce };
+            save(from, calls, i, sent, ts);
+          }
         }
         setState({ phase: "awaitingExecution", step });
         const outcome = await waitForTransaction(
@@ -172,6 +180,10 @@ export function useEoaTxFlow(targetArg: PendingTxTarget, account: Address): TxFl
           setState({ phase: "stalled", step });
           return;
         }
+        const isFinalCall = i === calls.length - 1;
+        if (isFinalCall && outcome.kind === "mined" && outcome.receipt.status === "success") {
+          confirmCreationSigning(from, target);
+        }
         clearPendingTx(from, target);
         stalledRef.current = false;
         minedRef.current = i;
@@ -186,7 +198,12 @@ export function useEoaTxFlow(targetArg: PendingTxTarget, account: Address): TxFl
           return;
         }
         minedRef.current = i + 1;
-        if (i + 1 === calls.length) setState({ phase: "success", onChainHash });
+        if (isFinalCall) setState({ phase: "success", onChainHash });
+        if (saved && target.action === "create" && !isFinalCall) {
+          // Checking an approval after a reload must never open another wallet request by itself.
+          setState({ phase: "awaitingNextSignature", step: stepOf(calls, i + 1) });
+          return;
+        }
       }
     },
     [publicClient, ensureSigner, sendTransactionAsync, save, target]
@@ -198,6 +215,15 @@ export function useEoaTxFlow(targetArg: PendingTxTarget, account: Address): TxFl
       sendingRef.current = true;
       try {
         const saved = readPendingTx(account, target);
+        if (target.action === "create" && !saved) {
+          if (calls.length === 0) return;
+          if (
+            parseCreationSigning(readCreationSigningSnapshot(account, target.orderId))?.confirmed
+          ) {
+            setState({ phase: "error", message: "This swap has already been confirmed on-chain." });
+            return;
+          }
+        }
         if (!saved && stalledRef.current) {
           setState({ phase: "error", message: NO_LONGER_TRACKED });
           return;
@@ -215,7 +241,12 @@ export function useEoaTxFlow(targetArg: PendingTxTarget, account: Address): TxFl
           ? runBatch(account, plan, start, null)
           : runOneByOne(account, plan, start, null));
       } catch (e) {
-        setState(toFailurePhase(e, "You rejected the request in your wallet"));
+        if (readPendingTx(account, target)) {
+          stalledRef.current = true;
+          setState({ phase: "stalled" });
+        } else {
+          setState(toFailurePhase(e, "You rejected the request in your wallet"));
+        }
       } finally {
         sendingRef.current = false;
       }

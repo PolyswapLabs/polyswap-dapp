@@ -49,6 +49,7 @@ export type TxFlowPhase =
   | { phase: "proposed"; safeTxHash: Hash }
   | { phase: "awaitingSignatures"; safeTxHash: Hash; have: number; need: number }
   | { phase: "awaitingExecution"; step?: TxStep }
+  | { phase: "awaitingNextSignature"; step?: TxStep }
   | { phase: "success"; onChainHash: Hash }
   | { phase: "reverted"; onChainHash: Hash }
   | { phase: "error"; message: string }

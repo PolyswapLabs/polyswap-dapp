@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { erc20Abi, isAddress, type Address } from "viem";
+import { erc20Abi, isAddress, type Address, type Hash } from "viem";
 import { usePublicClient } from "wagmi";
 import { useQueryClient } from "@tanstack/react-query";
 import { useWalletModal } from "@/components/modals/WalletModalProvider";
@@ -22,7 +22,7 @@ import { postOnlyCrossingMessage, type PostOnlyBuyCheck } from "@/shared/orders/
 import { capturePostHogEvent } from "@/client/analytics";
 import { formatQuoteError } from "@/client/orders/quoteErrors";
 import { createPolyswapOrder } from "@/client/api/polyswapApi";
-import { readPendingTx } from "@/client/pendingTx";
+import { writeCreationSigning } from "@/client/pendingTx";
 import type { MarketViewModel } from "@/types/viewModels";
 
 export const CREATION_PAUSED_MESSAGE =
@@ -157,23 +157,24 @@ export function useSubmitSwap({
         expiry: state.expiry,
       });
 
-      if (order.kind === "cowshed") {
-        // The sell amount stays in the wallet; the order lives on its CoW Shed.
-        setSigning({
-          wallet: "eoa",
-          target,
-          account,
-          calls: buildCowShedCalls(order, fromToken.symbol),
-        });
-      } else {
-        const allowance = await publicClient.readContract({
-          address: order.sellToken,
-          abi: erc20Abi,
-          functionName: "allowance",
-          args: [account, order.vaultRelayer],
-        });
-        setSigning({ wallet: "safe", target, account, calls: buildSafeCalls(order, allowance) });
-      }
+      const calls =
+        order.kind === "cowshed"
+          ? buildCowShedCalls(order, fromToken.symbol)
+          : buildSafeCalls(
+              order,
+              await publicClient.readContract({
+                address: order.sellToken,
+                abi: erc20Abi,
+                functionName: "allowance",
+                args: [account, order.vaultRelayer],
+              })
+            );
+      writeCreationSigning(account, order.orderId, {
+        orderHash: order.orderHash as Hash,
+        calls,
+        ts: Date.now(),
+      });
+      setSigning({ wallet: order.kind === "cowshed" ? "eoa" : "safe", target, account, calls });
       setSignOpen(true);
     } catch (err) {
       setSigningError(getErrorMessage(err, "Something went wrong."));
@@ -195,12 +196,12 @@ export function useSubmitSwap({
     }
   };
 
-  // Closed while its transaction is still pending: the draft's page tracks it from there.
+  // The detail page can resume either an unsigned draft or a submitted transaction.
   const onClose = () => {
     setSignOpen(false);
-    const orderId = orderIdRef.current;
-    if (account && orderId !== null && readPendingTx(account, { orderId, action: "create" })) {
-      router.push(`/dashboard/${orderId}`);
+    if (signing?.target.action === "create") {
+      void queryClient.invalidateQueries({ queryKey: ordersQueryKey(signing.account) });
+      router.push(`/dashboard/${signing.target.orderId}`);
     }
   };
 

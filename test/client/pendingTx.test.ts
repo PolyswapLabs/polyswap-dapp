@@ -3,14 +3,19 @@ import { beforeEach, test } from "node:test";
 import type { Address, Hash } from "viem";
 import {
   PENDING_TX_MAX_AGE_MS,
+  clearCreationSigning,
   clearPendingTx,
+  confirmCreationSigning,
   isActionSettledByOrder,
   pendingTxTargetFromKey,
   pendingTxTargetKey,
   parsePendingTx,
+  parseCreationSigning,
+  readCreationSigningSnapshot,
   readPendingTx,
   serializePendingTx,
   subscribePendingTxs,
+  writeCreationSigning,
   writePendingTx,
   type PendingTx,
 } from "@/client/pendingTx";
@@ -148,6 +153,39 @@ test("target keys round-trip and keep the format order records were saved in", (
   ]) {
     assert.deepEqual(pendingTxTargetFromKey(pendingTxTargetKey(target)), target);
   }
+});
+
+test("a creation can retain its original calls before submission and after the pending record clears", () => {
+  const target = { action: "create", orderId: 42 } as const;
+  const tx = record(target);
+  const signing = { orderHash: HASH, calls: tx.calls, ts: tx.ts };
+  writeCreationSigning(ACCOUNT, target.orderId, signing);
+
+  assert.equal(readPendingTx(ACCOUNT, target), null);
+  assert.deepEqual(parseCreationSigning(readCreationSigningSnapshot(ACCOUNT, 42)), signing);
+  assert.equal(readCreationSigningSnapshot(ACCOUNT, 43), null);
+
+  writePendingTx(tx);
+  clearPendingTx(ACCOUNT, target);
+  assert.deepEqual(parseCreationSigning(readCreationSigningSnapshot(ACCOUNT, 42)), signing);
+
+  confirmCreationSigning(ACCOUNT, target);
+  assert.deepEqual(parseCreationSigning(readCreationSigningSnapshot(ACCOUNT, 42)), {
+    ...signing,
+    confirmed: true,
+  });
+  clearCreationSigning(ACCOUNT, 42);
+  assert.equal(readCreationSigningSnapshot(ACCOUNT, 42), null);
+});
+
+test("expired or invalid creation details cannot be recovered for signing", () => {
+  writeCreationSigning(ACCOUNT, 42, {
+    orderHash: HASH,
+    calls: record().calls,
+    ts: Date.now() - PENDING_TX_MAX_AGE_MS - 1,
+  });
+  assert.equal(parseCreationSigning(readCreationSigningSnapshot(ACCOUNT, 42)), null);
+  assert.equal(parseCreationSigning('{"calls":[]}'), null);
 });
 
 test("a withdrawal record without a valid token is not a record", () => {

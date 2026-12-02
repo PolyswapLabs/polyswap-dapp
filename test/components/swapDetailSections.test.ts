@@ -5,6 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { RetryNote, SwapHeader } from "@/components/dashboard/SwapDetailSections";
 import type { OrderViewModel } from "@/hooks/orders/orderMapper";
+import type { DraftSigningState } from "@/hooks/useCancelSwap";
 
 // tsx compiles JSX with the classic runtime, which expects a global React.
 Object.assign(globalThis, { React });
@@ -44,44 +45,62 @@ const draftOrder: OrderViewModel = {
   actualBuyAmount: null,
 };
 
-const swapHeader = (confirming: boolean, pendingTx: "create" | "cancel" | null = null) =>
+const swapHeader = (
+  draftSigning: DraftSigningState | null,
+  pendingTx: "create" | "cancel" | null = null
+) =>
   renderToStaticMarkup(
     createElement(SwapHeader, {
-      order: draftOrder,
+      order: draftSigning ? draftOrder : { ...draftOrder, phase: "live" },
       marketQuestion: "Will it happen?",
       isTitlePending: false,
-      cancellable: true,
-      confirming,
+      cancellable: !draftSigning,
+      draftSigning,
+      resuming: false,
       cancelPending: false,
       pendingTx,
       cancelError: null,
       cancelNotice: null,
       onCancel: () => undefined,
       onCheckStatus: () => undefined,
+      onResumeSigning: () => undefined,
     })
   );
 
-test("a draft's cancel button stays locked until its Safe transaction confirms", () => {
-  const html = swapHeader(true);
-  assert.match(html, /<button[^>]*disabled=""[^>]*>.*Confirming on-chain…<\/button>/s);
-  assert.doesNotMatch(html, /Cancel swap/);
+test("an unsigned draft with saved calls offers to continue signing", () => {
+  const html = swapHeader("ready");
+  assert.match(html, /DRAFT/);
+  assert.match(html, /<button[^>]*>Continue signing/);
+  assert.doesNotMatch(html, /Cancel swap|Check status/);
 });
 
 test("a confirmed order's cancel button is enabled", () => {
-  const html = swapHeader(false);
+  const html = swapHeader(null);
   assert.match(html, /Cancel swap/);
   assert.doesNotMatch(html, /disabled=""/);
 });
 
 test("a draft whose creation transaction is pending offers to check on it", () => {
-  const html = swapHeader(true, "create");
+  const html = swapHeader("submitted", "create");
   assert.match(html, /Creation pending · Check status/);
   assert.doesNotMatch(html, /disabled=""/);
-  assert.doesNotMatch(html, /You can cancel once/);
+  assert.doesNotMatch(html, /Continue signing|Cancel swap/);
 });
 
 test("a live order whose cancellation is pending offers to check on it, not to cancel again", () => {
-  const html = swapHeader(false, "cancel");
+  const html = swapHeader(null, "cancel");
   assert.match(html, /Cancellation pending · Check status/);
   assert.doesNotMatch(html, /Cancel swap/);
+});
+
+test("a draft whose transaction confirmed waits for indexing without offering another send", () => {
+  const html = swapHeader("confirmed");
+  assert.match(html, /Confirmed on-chain/);
+  assert.doesNotMatch(html, /<button/);
+});
+
+test("a legacy draft without browser signing details does not claim a transaction is pending", () => {
+  const html = swapHeader("unavailable");
+  assert.match(html, /Signing details are unavailable in this browser/);
+  assert.doesNotMatch(html, /Confirming on-chain|<button/);
 });

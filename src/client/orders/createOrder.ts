@@ -1,7 +1,9 @@
+import { encodeFunctionData, erc20Abi, maxUint256, type Address } from "viem";
 import type { CowShedOrderTxs, SafeOrderTxs } from "@/backend/interfaces/PolyswapOrder";
 import type { Expiry, Slippage } from "@/hooks/useCreateOrderForm";
 import { toTxCall, type TxCall } from "@/client/tx";
 import { DAY_MS } from "@/utils/time";
+import { COMPOSABLE_COW_POLLER } from "@/shared/cowShed";
 
 export const EXPIRY_OPTIONS: ReadonlyArray<{
   value: Expiry;
@@ -94,5 +96,29 @@ export function buildCowShedCalls(
   return [
     ...(order.approvalTx ? [toTxCall(order.approvalTx, `Approve ${sellSymbol}`)] : []),
     toTxCall(order.setupTx, setupLabel),
+  ];
+}
+
+/** Preserve the original setup calldata and rebuild only the optional token approval. */
+export function resumeCowShedCalls(
+  setup: TxCall,
+  sellToken: Address,
+  sellSymbol: string,
+  sellAmount: bigint,
+  allowance: bigint
+): TxCall[] {
+  if (allowance >= sellAmount) return [setup];
+  return [
+    {
+      to: sellToken,
+      data: encodeFunctionData({
+        abi: erc20Abi,
+        functionName: "approve",
+        args: [COMPOSABLE_COW_POLLER, maxUint256],
+      }),
+      value: 0n,
+      label: `Approve ${sellSymbol}`,
+    },
+    setup,
   ];
 }

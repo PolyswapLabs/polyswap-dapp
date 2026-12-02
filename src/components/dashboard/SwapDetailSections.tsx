@@ -6,6 +6,7 @@ import { Shimmer } from "@/components/primitives/Shimmer";
 import { TokenLogo } from "@/components/primitives/TokenLogo";
 import type { OrderTxAction } from "@/client/pendingTx";
 import type { OrderViewModel } from "@/hooks/orders/orderMapper";
+import type { DraftSigningState } from "@/hooks/useCancelSwap";
 import { formatDate, formatDateTime, formatNumber, formatPercent } from "@/utils/format";
 import { polymarketEventUrl } from "@/utils/links";
 import type { MarketViewModel } from "@/types/viewModels";
@@ -16,8 +17,8 @@ interface SwapHeaderProps {
   marketQuestion: string | undefined;
   isTitlePending: boolean;
   cancellable: boolean;
-  /** Draft whose creation transaction is not confirmed yet: cancel is locked until it goes live. */
-  confirming: boolean;
+  draftSigning: DraftSigningState | null;
+  resuming: boolean;
   cancelPending: boolean;
   /** The order action whose transaction was sent but has no known outcome yet. */
   pendingTx: OrderTxAction | null;
@@ -25,6 +26,7 @@ interface SwapHeaderProps {
   cancelNotice: string | null;
   onCancel: () => void;
   onCheckStatus: () => void;
+  onResumeSigning: () => void;
 }
 
 export function SwapHeader({
@@ -32,23 +34,24 @@ export function SwapHeader({
   marketQuestion,
   isTitlePending,
   cancellable,
-  confirming,
+  draftSigning,
+  resuming,
   cancelPending,
   pendingTx,
   cancelError,
   cancelNotice,
   onCancel,
   onCheckStatus,
+  onResumeSigning,
 }: SwapHeaderProps) {
   const checkStatusLabel = pendingTx ? CHECK_STATUS_LABEL[pendingTx] : null;
-  const isConfirmingOnChain = confirming && !checkStatusLabel;
 
   return (
     <div className="border-b border-ink pb-6 lg:pb-8">
       <div className="flex items-center justify-between gap-3">
         <BackLink href="/dashboard">Back to my swaps</BackLink>
         <Status
-          kind={order.status}
+          kind={order.phase === "draft" ? "draft" : order.status}
           className="min-h-8 shrink-0 px-3 text-xs sm:min-h-9 sm:px-4 sm:text-[13px]"
         />
       </div>
@@ -71,9 +74,9 @@ export function SwapHeader({
             <span>Expires {formatDate(order.endTime)}</span>
           </div>
         </div>
-        {cancellable && (
+        {(cancellable || draftSigning || checkStatusLabel) && (
           <div className="flex min-w-0 flex-col gap-2 sm:max-w-72 sm:shrink-0">
-            {!isConfirmingOnChain && (
+            {(checkStatusLabel || cancellable) && (
               <Button
                 className="max-w-full self-end text-left"
                 disabled={!checkStatusLabel && cancelPending}
@@ -87,11 +90,20 @@ export function SwapHeader({
                 {checkStatusLabel ?? (cancelPending ? "Cancelling…" : "Cancel swap")}
               </Button>
             )}
-            {confirming && (
-              <div role="status" className="border-l border-warn pl-3 text-sm">
-                {isConfirmingOnChain && <p className="font-medium">Confirming on-chain</p>}
-                <p className="text-ink-3">You can cancel after confirmation.</p>
-              </div>
+            {draftSigning === "ready" && (
+              <Button
+                className="max-w-full self-end text-left"
+                disabled={resuming}
+                onClick={onResumeSigning}
+              >
+                {resuming ? "Checking swap…" : "Continue signing"}
+                <Icon.arrowRight size={14} className="shrink-0" aria-hidden />
+              </Button>
+            )}
+            {draftSigning && (
+              <p role="status" className="text-right text-sm text-ink-3">
+                {DRAFT_SIGNING_COPY[draftSigning]}
+              </p>
             )}
             {cancelNotice && (
               <p role="status" className="text-right text-sm text-ink-3">
@@ -110,6 +122,15 @@ export function SwapHeader({
 const CHECK_STATUS_LABEL: Record<OrderTxAction, string> = {
   create: "Creation pending · Check status",
   cancel: "Cancellation pending · Check status",
+};
+
+const DRAFT_SIGNING_COPY: Record<DraftSigningState, string> = {
+  ready: "Your swap goes live after the creation transaction confirms.",
+  submitted: "You can cancel once the swap is live.",
+  confirmed: "Confirmed on-chain. Waiting for the dashboard to update.",
+  unavailable: "Signing details are unavailable in this browser.",
+  expired: "This draft has expired. Start a new swap to continue.",
+  paused: "Swap creation is temporarily paused.",
 };
 
 export function RetryNote({ retryAt }: { retryAt: number | null }) {

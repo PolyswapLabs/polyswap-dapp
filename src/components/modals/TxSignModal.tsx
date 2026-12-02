@@ -94,12 +94,23 @@ function TxSignModalView({
   open,
   onClose,
   wallet,
+  target,
+  account,
   calls,
   onConfirmed,
   summary,
   flow,
 }: TxSignModalProps & { flow: TxFlow }) {
-  const { state, startTransaction, hasPending, forget } = useTxSignModalFlow(flow, calls, open);
+  const creationLock =
+    target.action === "create"
+      ? `polyswap.create.${account.toLowerCase()}.${target.orderId}`
+      : undefined;
+  const { state, startTransaction, hasPending, forget } = useTxSignModalFlow(
+    flow,
+    calls,
+    open,
+    creationLock
+  );
   const { chainId, connector } = useAccount();
   const copy = WALLET_COPY[wallet];
 
@@ -118,12 +129,16 @@ function TxSignModalView({
   }, [state]);
 
   const sendTransaction = () => void startTransaction();
+  const canRetry = calls.length > 0 || target.action !== "create";
 
   const renderStep = () => {
     const canSign =
       !hasPending &&
-      (state.phase === "wrongNetwork" ||
-        (calls.length > 0 && (state.phase === "idle" || state.phase in TERMINAL_COPY)));
+      ((canRetry && state.phase === "wrongNetwork") ||
+        (calls.length > 0 &&
+          (state.phase === "idle" ||
+            state.phase === "awaitingNextSignature" ||
+            state.phase in TERMINAL_COPY)));
     if (canSign && chainId !== undefined && chainId !== polygon.id) {
       return <SwitchNetworkScreen connector={connector} onClose={onClose} />;
     }
@@ -133,6 +148,15 @@ function TxSignModalView({
         // A pending transaction is checked on as soon as the modal opens.
         if (hasPending) {
           return <PendingScreen heading="Checking your transaction…" body={copy.checkingBody} />;
+        }
+        if (target.action === "create" && calls.length === 0) {
+          return (
+            <ErrorScreen
+              heading="No transaction to check"
+              body="Return to the swap to see its current status."
+              onClose={onClose}
+            />
+          );
         }
         return (
           <ReviewScreen
@@ -177,6 +201,25 @@ function TxSignModalView({
             }
           />
         );
+      case "awaitingNextSignature":
+        return (
+          <div className="space-y-4">
+            <div role="status" className="space-y-1">
+              <p className="font-serif text-2xl">Approval confirmed</p>
+              <p className="text-sm text-ink-2">
+                {canRetry
+                  ? "Continue in your wallet to create the swap."
+                  : "Return to the swap to continue signing."}
+              </p>
+            </div>
+            <ScreenActions
+              onClose={onClose}
+              onContinue={canRetry ? sendTransaction : undefined}
+              continueLabel={state.step?.label ?? "Continue signing"}
+              closeLabel="Close"
+            />
+          </div>
+        );
       case "success":
         return <SuccessScreen onChainHash={state.onChainHash} onClose={onClose} />;
       case "reverted":
@@ -185,7 +228,7 @@ function TxSignModalView({
             {...TERMINAL_COPY.reverted}
             detail={`On-chain hash: ${state.onChainHash}`}
             onClose={onClose}
-            onRetry={sendTransaction}
+            onRetry={canRetry ? sendTransaction : undefined}
           />
         );
       case "stalled":
@@ -194,7 +237,7 @@ function TxSignModalView({
             {...stalledCopy(wallet, state)}
             onClose={onClose}
             onCheckAgain={sendTransaction}
-            onForget={forget}
+            onForget={target.action === "create" ? undefined : forget}
           />
         );
       case "rejected":
@@ -204,7 +247,7 @@ function TxSignModalView({
             heading={TERMINAL_COPY[state.phase].heading}
             body={state.message}
             onClose={onClose}
-            onRetry={sendTransaction}
+            onRetry={canRetry ? sendTransaction : undefined}
           />
         );
     }
@@ -253,16 +296,18 @@ function ScreenActions({
   onContinue,
   continueLabel,
   continueDisabled,
+  closeLabel = "Cancel",
 }: {
   onClose: () => void;
   onContinue?: () => void;
   continueLabel: string;
   continueDisabled?: boolean;
+  closeLabel?: string;
 }) {
   return (
     <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
       <Button variant="ghost" size="md" onClick={onClose}>
-        Cancel
+        {closeLabel}
       </Button>
       {onContinue && (
         <Button variant="accent" size="md" onClick={onContinue} disabled={continueDisabled}>
@@ -437,7 +482,7 @@ function StalledScreen({
   body: string;
   onClose: () => void;
   onCheckAgain: () => void;
-  onForget: () => void;
+  onForget?: () => void;
 }) {
   const [confirmingForget, setConfirmingForget] = useState(false);
   return (
@@ -452,7 +497,7 @@ function StalledScreen({
         <p className="font-serif text-2xl">{heading}</p>
       </div>
       <p className="text-sm text-ink-2">{body}</p>
-      {confirmingForget ? (
+      {confirmingForget && onForget ? (
         <div className="space-y-3 border border-no bg-no/10 px-3 py-3">
           <p className="text-sm">
             Only stop tracking it if your wallet shows it as failed or cancelled. If it still goes
@@ -468,14 +513,16 @@ function StalledScreen({
           </div>
         </div>
       ) : (
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <button
-            type="button"
-            className="text-left text-xs text-ink-3 underline underline-offset-2 hover:text-ink-2"
-            onClick={() => setConfirmingForget(true)}
-          >
-            It failed in my wallet
-          </button>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-end">
+          {onForget && (
+            <button
+              type="button"
+              className="text-left text-xs text-ink-3 underline underline-offset-2 hover:text-ink-2 sm:mr-auto"
+              onClick={() => setConfirmingForget(true)}
+            >
+              It failed in my wallet
+            </button>
+          )}
           <div className="flex flex-col gap-2 sm:flex-row">
             <Button variant="ghost" size="md" onClick={onClose}>
               Close

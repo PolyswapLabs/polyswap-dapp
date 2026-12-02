@@ -32,11 +32,18 @@ export function SwapDetailView({ orderId }: Props) {
   const { orders } = useOrders();
   const { fundingShortfall } = useCowShedOrderFunds(order);
   const shedFunds = useCowShedFunds(address, orders);
-  const { cancel, pending, pendingTx, checkStatus, error, notice, modalProps } = useCancelSwap(
-    order,
-    shedFunds,
-    series.market?.question
-  );
+  const {
+    cancel,
+    pending,
+    pendingTx,
+    checkStatus,
+    draftSigning,
+    resumeSigning,
+    resuming,
+    error,
+    notice,
+    modalProps,
+  } = useCancelSwap(order, shedFunds, series.market?.question);
 
   if (!walletConnected) {
     return <PageMessage>Connect your wallet to view this swap.</PageMessage>;
@@ -61,7 +68,6 @@ export function SwapDetailView({ orderId }: Props) {
   }
 
   const { market } = series;
-  const cancellable = order.phase === "draft" || order.phase === "live";
 
   return (
     <div className="space-y-8 py-8 lg:py-10">
@@ -69,14 +75,16 @@ export function SwapDetailView({ orderId }: Props) {
         order={order}
         marketQuestion={market?.question}
         isTitlePending={series.isMarketPending}
-        cancellable={cancellable}
-        confirming={order.phase === "draft"}
+        cancellable={order.phase === "live"}
+        draftSigning={draftSigning}
+        resuming={resuming}
         cancelPending={pending}
         pendingTx={pendingTx}
         cancelError={error}
         cancelNotice={notice}
         onCancel={() => void cancel()}
         onCheckStatus={checkStatus}
+        onResumeSigning={() => void resumeSigning()}
       />
 
       {order.phase === "live" && fundingShortfall && <FundingShortfallNotice order={order} />}
