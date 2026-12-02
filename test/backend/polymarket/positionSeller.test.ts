@@ -41,8 +41,10 @@ function fakeChain(scanned: bigint[] = []) {
   const reads: bigint[] = [];
   const client = {
     getBlockNumber: async () => 5000n,
-    getLogs: async (args: { event: { name: string } }) =>
-      args.event.name === "TransferSingle" ? scanned.map((id) => ({ args: { id } })) : [],
+    getLogs: async (args: { event: { name: string }; toBlock: bigint }) =>
+      args.event.name === "TransferSingle"
+        ? scanned.map((id) => ({ blockNumber: args.toBlock, args: { id } }))
+        : [],
     readContract: async (args: { args: [string, bigint] }) => {
       reads.push(args.args[1]);
       return 1_000_000n;

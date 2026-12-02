@@ -12,12 +12,12 @@ test("inventory reads the correct ledger and discovers batch transfers during AP
   const reads: Array<{ address: string; args: [string, bigint] }> = [];
   const client = {
     getBlockNumber: async () => 3000n,
-    getLogs: async (args: { address: string; event: { name: string } }) => {
+    getLogs: async (args: { address: string; event: { name: string }; toBlock: bigint }) => {
       if (args.address === contracts.positionManager && args.event.name === "TransferBatch") {
-        return [{ args: { ids: [21n, 22n] } }];
+        return [{ blockNumber: args.toBlock, args: { ids: [21n, 22n] } }];
       }
       if (args.address === contracts.ctf && args.event.name === "TransferSingle") {
-        return [{ args: { id: 11n } }];
+        return [{ blockNumber: args.toBlock, args: { id: 11n } }];
       }
       return [];
     },
@@ -51,11 +51,11 @@ test("inventory reads the correct ledger and discovers batch transfers during AP
 test("API failure still permits authoritative on-chain discovery", async () => {
   const contracts = getPolymarketContracts();
   const client = {
-    getBlockNumber: async () => 100n,
+    getBlockNumber: async () => 9n,
     getLogs: async (args: { address: string; event: { name: string }; fromBlock: bigint }) => {
       assert.equal(args.fromBlock, 0n);
       return args.address === contracts.positionManager && args.event.name === "TransferSingle"
-        ? [{ args: { id: 42n } }]
+        ? [{ blockNumber: 9n, args: { id: 42n } }]
         : [];
     },
     readContract: async () => 1000000n,
@@ -92,14 +92,14 @@ for (const failedScan of [
     const errors: Array<{ error: unknown; protocolVersion: string | undefined }> = [];
     const client = {
       getBlockNumber: async () => 3000n,
-      getLogs: async (args: { address: string; event: { name: string } }) => {
+      getLogs: async (args: { address: string; event: { name: string }; toBlock: bigint }) => {
         const protocol = args.address === contracts.ctf ? "v1" : "v2";
         const key = `${protocol}:${args.event.name}`;
         if (failedScan === "all" || key === failedScan) throw scanError;
         const id = BigInt(discovered.get(key)!);
         return args.event.name === "TransferSingle"
-          ? [{ args: { id } }]
-          : [{ args: { ids: [id] } }];
+          ? [{ blockNumber: args.toBlock, args: { id } }]
+          : [{ blockNumber: args.toBlock, args: { ids: [id] } }];
       },
       readContract: async () => 2_000_000n,
     } as unknown as PublicClient;
@@ -182,6 +182,94 @@ test("block-number failure still checks API holdings in both ledgers", async () 
     })),
     [{ assetId: "99", protocolVersion: "v2", balance: 1_000_000n }]
   );
+});
+
+test("transfer scans respect BATCH_SIZE, retry only the failed stream, and keep up with the head", async (t) => {
+  const savedBatchSize = process.env.BATCH_SIZE;
+  process.env.BATCH_SIZE = "10";
+  t.after(() => {
+    if (savedBatchSize === undefined) delete process.env.BATCH_SIZE;
+    else process.env.BATCH_SIZE = savedBatchSize;
+  });
+  const { positionManager } = getPolymarketContracts();
+  let head = 125n;
+  let failBatch = true;
+  const windows: Array<{ key: string; from: bigint; to: bigint }> = [];
+  const client = {
+    getBlockNumber: async () => head,
+    getLogs: async ({
+      address,
+      event,
+      fromBlock,
+      toBlock,
+    }: {
+      address: string;
+      event: { name: string };
+      fromBlock: bigint;
+      toBlock: bigint;
+    }) => {
+      const key = `${address === positionManager ? "v2" : "v1"}:${event.name}`;
+      windows.push({ key, from: fromBlock, to: toBlock });
+      assert.ok(toBlock - fromBlock + 1n <= 10n);
+      if (key === "v2:TransferBatch" && failBatch && fromBlock === 110n) {
+        throw new Error("RPC unavailable");
+      }
+      const receipts =
+        key === "v2:TransferBatch"
+          ? [{ blockNumber: 116n, args: { ids: [16n] } }]
+          : key === "v2:TransferSingle"
+            ? [102n, 120n, 126n].map((id) => ({ blockNumber: id, args: { id } }))
+            : [];
+      return receipts.filter(
+        ({ blockNumber }) => blockNumber >= fromBlock && blockNumber <= toBlock
+      );
+    },
+    readContract: async () => 1_000_000n,
+  } as unknown as PublicClient;
+  const data = new PolymarketDataClient({
+    fetch: async () => Response.json({ data: [], pagination: { next_cursor: null } }),
+  });
+  const inventory = new PolymarketInventory(client, account.address, data);
+  const errors: unknown[] = [];
+  const options = { lookbackBlocks: 25n, onScanError: (error: unknown) => errors.push(error) };
+  const spans = (key: string) =>
+    windows.filter((entry) => entry.key === key).map(({ from, to }) => [from, to]);
+
+  assert.deepEqual(
+    (await inventory.read(options)).map(({ assetId }) => assetId),
+    ["102", "120"]
+  );
+  assert.deepEqual(spans("v2:TransferSingle"), [
+    [100n, 109n],
+    [110n, 119n],
+    [120n, 125n],
+  ]);
+  assert.deepEqual(spans("v2:TransferBatch"), [
+    [100n, 109n],
+    [110n, 119n],
+  ]);
+  assert.equal(errors.length, 1);
+
+  windows.length = 0;
+  failBatch = false;
+  assert.deepEqual(
+    (await inventory.read(options)).map(({ assetId }) => assetId),
+    ["102", "120", "16"]
+  );
+  assert.ok(windows.every(({ key }) => key === "v2:TransferBatch"));
+  assert.deepEqual(spans("v2:TransferBatch"), [
+    [107n, 116n],
+    [117n, 125n],
+  ]);
+
+  windows.length = 0;
+  head = 128n;
+  assert.deepEqual(
+    (await inventory.read(options)).map(({ assetId }) => assetId),
+    ["120", "126", "16"]
+  );
+  assert.equal(windows.length, 4);
+  assert.ok(windows.every(({ from, to }) => from === 123n && to === 128n));
 });
 
 test("RPC scan warnings preserve the provider reason and redact credential URLs", () => {
