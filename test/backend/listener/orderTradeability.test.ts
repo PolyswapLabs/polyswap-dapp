@@ -16,7 +16,8 @@ process.env.ENVIRONMENT = "local";
 process.env.RPC_URL = "http://127.0.0.1:1";
 
 const { readOrdersTradeability } = await import("@/backend/rpc/composableCow");
-const { applyTradeability } = await import("@/backend/listener/cron/orderHealthCheck");
+const { applyTradeability, startOrderHealthCheck, stopOrderHealthCheck } =
+  await import("@/backend/listener/cron/orderHealthCheck");
 const { extractRevertData } = await import("@/backend/listener/orderHealth/revertClassifier");
 const { orderRepository } = await import("@/backend/db/orderRepository");
 
@@ -133,6 +134,32 @@ const storedOrder = {
   sentinel_id: null,
   gate_opened_at: null,
 } as unknown as PolyswapOrderRow;
+
+test("order health checks run each minute and CoW status is checked every two minutes", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  t.after(stopOrderHealthCheck);
+  const liveOrders = t.mock.method(orderRepository, "getLiveOrders", async () => [
+    { ...storedOrder, end_time: new Date(0), order_uid: "0x01" },
+  ]);
+  const updateStatus = t.mock.method(orderRepository, "updateOrderStatusById", async () => true);
+  const fetchStatus = t.mock.method(
+    globalThis,
+    "fetch",
+    async (_input: RequestInfo | URL) => new Response(null, { status: 404 })
+  );
+
+  startOrderHealthCheck();
+  for (let pass = 1; pass <= 4; pass++) {
+    t.mock.timers.tick(60_000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(liveOrders.mock.callCount(), pass);
+    assert.equal(updateStatus.mock.callCount(), pass);
+    const cowRequests = fetchStatus.mock.calls.filter(({ arguments: [input] }) =>
+      String(input).endsWith("/api/v1/orders/0x01")
+    );
+    assert.equal(cowRequests.length, Math.ceil(pass / 2));
+  }
+});
 
 test("a database failure after a tradeable read is not reported as an unrecognised revert", async (t) => {
   t.mock.method(orderRepository, "clearOrderError", async () => {

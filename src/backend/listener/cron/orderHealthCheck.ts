@@ -13,6 +13,7 @@ import { encodeStaticInput } from "@/backend/utils/conditionalOrderCodec";
 import { createIntervalJob } from "./intervalJob";
 
 const log = createLogger("order-health");
+const COW_STATUS_CHECK_INTERVAL_SECONDS = 2 * 60;
 
 /**
  * Reconstruct staticInput from a DB row, byte-identical to the on-chain commit (else H(params)
@@ -130,7 +131,7 @@ async function readTradeability(
   }
 }
 
-async function runOrderHealthCheck(): Promise<void> {
+async function runOrderHealthCheck(checkCowStatus: boolean): Promise<void> {
   const live = await orderRepository.getLiveOrders();
   if (live.length === 0) {
     log.debug("no live orders to check");
@@ -145,18 +146,33 @@ async function runOrderHealthCheck(): Promise<void> {
     try {
       const result = results.get(order.id);
       if (result) await applyTradeability(order, result);
-      await syncCowOrderStatus(order);
+      if (checkCowStatus) await syncCowOrderStatus(order);
     } catch (err) {
       log.error(`order ${order.id} crashed`, err);
     }
   }
 }
 
-const job = createIntervalJob("order-health", runOrderHealthCheck);
+let passesPerCowStatusCheck = 0;
+let pass = 0;
+const job = createIntervalJob("order-health", () => {
+  const checkCowStatus = pass === 0;
+  pass = (pass + 1) % passesPerCowStatusCheck;
+  return runOrderHealthCheck(checkCowStatus);
+});
 
 export function startOrderHealthCheck(intervalSeconds = 60): void {
+  if (passesPerCowStatusCheck > 0) return;
+  // Round up for custom health intervals so CoW is never polled sooner than configured.
+  passesPerCowStatusCheck = Math.ceil(COW_STATUS_CHECK_INTERVAL_SECONDS / intervalSeconds);
   job.start(intervalSeconds * 1000);
-  log.debug(`every ${intervalSeconds}s`);
+  log.debug(
+    `every ${intervalSeconds}s; CoW status every ${passesPerCowStatusCheck * intervalSeconds}s`
+  );
 }
 
-export const stopOrderHealthCheck = job.stop;
+export function stopOrderHealthCheck(): void {
+  job.stop();
+  passesPerCowStatusCheck = 0;
+  pass = 0;
+}
