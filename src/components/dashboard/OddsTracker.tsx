@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Dial } from "@/components/charts/Dial";
 import { Tape } from "@/components/charts/Tape";
 import { OddsAxis } from "@/components/primitives/PageBlocks";
@@ -15,7 +16,7 @@ interface Props {
 
 export function OddsTracker({ order, series }: Props) {
   return (
-    <section aria-label="Tracker" className="border border-ink bg-paper p-4 sm:p-6">
+    <section aria-label="Tracker" className="@container border border-ink bg-paper p-4 sm:p-6">
       {series.isPending ? (
         <OddsTrackerSkeleton threshold={order.threshold} />
       ) : (
@@ -25,32 +26,63 @@ export function OddsTracker({ order, series }: Props) {
   );
 }
 
+function TrackerHeader({
+  threshold,
+  dial,
+  currentOddsLabel,
+  status,
+}: {
+  threshold: number;
+  dial: ReactNode;
+  currentOddsLabel?: string;
+  status: ReactNode;
+}) {
+  return (
+    <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-1.5 @min-[28rem]:grid-cols-[auto_minmax(0,1fr)_auto]">
+      <div className="row-span-2 flex @min-[28rem]:row-span-1" aria-hidden>
+        {dial}
+      </div>
+      <div className="self-end @min-[28rem]:self-center">
+        <p className="text-sm font-medium">
+          Current odds{currentOddsLabel && <span className="sr-only">, {currentOddsLabel}</span>}
+        </p>
+        <p className="text-sm text-ink-3">Trigger at {formatPercent(threshold)}</p>
+      </div>
+      <div className="col-start-2 self-start justify-self-start @min-[28rem]:col-start-auto @min-[28rem]:self-center @min-[28rem]:justify-self-end">
+        {status}
+      </div>
+    </div>
+  );
+}
+
 function TrackerContent({ order, series }: Props) {
   const { odds, timestamps, currentOdds } = series;
+  const currentOddsLabel = formatPercent(currentOdds);
   const executedAtSec = order.filledAt ? order.filledAt.getTime() / 1000 : undefined;
   const daysWaiting = Math.max(0, Math.floor((Date.now() - order.startTime.getTime()) / DAY_MS));
 
   return (
     <>
-      <div className="flex flex-wrap items-center gap-5">
-        <Dial
-          current={currentOdds}
-          threshold={order.threshold}
-          side={order.side}
-          triggerOn="drop"
-          size={88}
-          animate
-        />
-        <div className="min-w-0 flex-1">
-          <p className="num text-3xl font-semibold lg:text-4xl">{formatPercent(currentOdds)}</p>
-          <p className="text-sm text-ink-3">
-            Current odds, trigger at {formatPercent(order.threshold)}
+      <TrackerHeader
+        threshold={order.threshold}
+        dial={
+          <Dial
+            current={currentOdds}
+            threshold={order.threshold}
+            side={order.side}
+            triggerOn="drop"
+            size={88}
+            valueLabel={currentOddsLabel}
+            animate
+          />
+        }
+        currentOddsLabel={currentOddsLabel}
+        status={
+          <p className="num border border-ink bg-paper-2 px-3 py-1.5 text-xs @min-[28rem]:py-2 @min-[28rem]:text-sm">
+            {describeTriggerDistance(order, currentOdds)}
           </p>
-        </div>
-        <p className="num shrink-0 border border-ink bg-paper-2 px-3 py-2 text-sm">
-          {describeTriggerDistance(order, currentOdds)}
-        </p>
-      </div>
+        }
+      />
 
       {/* Vertical padding on top is generous so the execution-marker
           icon (which floats above the chart top) isn't clipped by the
@@ -100,14 +132,11 @@ function Stat({ label, value }: { label: string; value: string }) {
 function OddsTrackerSkeleton({ threshold }: { threshold: number }) {
   return (
     <>
-      <div className="flex flex-wrap items-center gap-5">
-        <Shimmer className="h-[88px] w-[88px] rounded-full" />
-        <div className="min-w-0 flex-1 space-y-2">
-          <Shimmer className="h-9 w-24" />
-          <p className="text-sm text-ink-3">Current odds, trigger at {formatPercent(threshold)}</p>
-        </div>
-        <Shimmer className="h-9 w-32 shrink-0" />
-      </div>
+      <TrackerHeader
+        threshold={threshold}
+        dial={<Shimmer className="size-[88px] rounded-full" />}
+        status={<Shimmer className="h-[30px] w-32 @min-[28rem]:h-[38px]" />}
+      />
 
       <div className="mt-5 flex gap-3 border border-rule-soft bg-paper-2 px-3 pt-7 pb-3">
         <OddsAxis />

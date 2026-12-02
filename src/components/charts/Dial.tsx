@@ -6,6 +6,7 @@ interface DialProps {
   side?: Side;
   size?: number;
   className?: string;
+  valueLabel?: string;
   /** Animate the ring stroke from 0 → progress on mount (~600ms, SMIL). */
   animate?: boolean;
   /**
@@ -28,6 +29,7 @@ export function Dial({
   side = "YES",
   size = 56,
   className,
+  valueLabel,
   animate = false,
   triggerOn = "rise",
 }: DialProps) {
@@ -110,7 +112,7 @@ export function Dial({
           fontSize: size * 0.28,
         }}
       >
-        {Math.round(c * 100)}
+        {valueLabel ?? Math.round(c * 100)}
       </span>
     </div>
   );
