@@ -72,7 +72,7 @@ export async function POST(_request: NextRequest, { params }: { params: Promise<
 
     const posthog = getPostHogClient();
     posthog.capture({
-      distinctId: order.owner.toLowerCase(),
+      distinctId: order.account.toLowerCase(),
       event: "swap_cancelled",
       properties: { order_id: orderId },
     });

@@ -18,12 +18,17 @@ interface Props {
  * - Connected: shortened address + a hover/click affordance to disconnect.
  */
 export function WalletButton({ onConnect, className }: Props) {
-  const { isConnected, shortAddress, disconnect } = useWalletConnection();
+  const { isConnected, address, shortAddress, disconnect } = useWalletConnection();
   const [open, setOpen] = useState(false);
 
   if (!isConnected) {
     return (
-      <Button variant="ink" size="sm" onClick={onConnect} className={cn("gap-2", className)}>
+      <Button
+        variant="ink"
+        size="sm"
+        onClick={onConnect}
+        className={cn("gap-2 whitespace-nowrap max-sm:min-h-11", className)}
+      >
         <Icon.wallet size={14} aria-hidden />
         <span className="hidden sm:inline">Connect wallet</span>
         <span className="sm:hidden">Connect</span>
@@ -36,16 +41,18 @@ export function WalletButton({ onConnect, className }: Props) {
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        title={address}
         className={cn(
-          "inline-flex items-center gap-2 border border-ink bg-paper px-3 py-1.5 text-xs",
-          "num font-medium text-ink",
+          "inline-flex items-center gap-1.5 border border-ink bg-paper px-2 py-1.5 text-xs sm:gap-2 sm:px-3",
+          "num font-medium whitespace-nowrap text-ink",
           "hover:bg-paper-3",
-          "pointer-coarse:min-h-11"
+          "max-sm:min-h-11 pointer-coarse:min-h-11"
         )}
       >
-        <span aria-hidden className="pulse-dot inline-block size-1.5 bg-yes" />
+        <span aria-hidden className="pulse-dot inline-block size-1.5 shrink-0 bg-yes" />
         {shortAddress}
-        <Icon.chevronDown size={12} aria-hidden />
+        <Icon.chevronDown size={12} className="shrink-0" aria-hidden />
       </button>
       {open && (
         <>

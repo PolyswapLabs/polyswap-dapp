@@ -1,12 +1,5 @@
 import type { Address, Hash, Hex } from "viem";
 
-/** A single call inside a batch (matches EIP-5792 `Call` shape). */
-export type SafeCall = {
-  to: Address;
-  data?: Hex;
-  value?: bigint;
-};
-
 /** Possible high-level statuses observable by the dApp. */
 export type SafeTxStatus =
   | { kind: "idle" }
@@ -14,6 +7,8 @@ export type SafeTxStatus =
   | { kind: "awaitingExecution" }
   | { kind: "executed"; onChainHash: Hash }
   | { kind: "reverted"; onChainHash: Hash }
+  /** Another transaction executed at its nonce (rejected or replaced in Safe): it never ran. */
+  | { kind: "replaced" }
   | { kind: "error"; error: Error };
 
 /** Subset of fields we read from Safe Transaction Service REST. */

@@ -37,11 +37,11 @@ export function Masthead({ onConnectWallet }: Props) {
   return (
     <header className="border-b border-ink bg-paper">
       {/* Main bar */}
-      <div className="page-container flex items-center justify-between gap-6 py-4 lg:py-5">
+      <div className="page-container flex items-center justify-between gap-2 px-4 py-3 sm:gap-6 sm:px-8 sm:py-4 lg:px-12 lg:py-5">
         <Wordmark
           logoSize={38}
-          className="hover:no-underline"
-          textClassName="tracking-tight text-ink lg:text-[26px]"
+          className="shrink-0 gap-1.5 hover:no-underline sm:gap-3 [&_img]:h-7 [&_img]:w-auto min-[360px]:[&_img]:h-8 sm:[&_img]:h-[38px]"
+          textClassName="text-lg tracking-tight text-ink min-[360px]:text-xl sm:text-2xl lg:text-[26px]"
           aria-label="Polyswap home"
         />
 
@@ -62,7 +62,7 @@ export function Masthead({ onConnectWallet }: Props) {
           ))}
         </nav>
 
-        <div className="flex items-center gap-3">
+        <div className="flex shrink-0 items-center gap-2 sm:gap-3">
           <WalletButton onConnect={onConnectWallet} />
           <button
             type="button"

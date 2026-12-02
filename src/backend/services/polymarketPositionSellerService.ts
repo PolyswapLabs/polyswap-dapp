@@ -3,6 +3,7 @@ import type { SecureClient } from "@polymarket/client";
 import type { Address } from "viem";
 import { getPolymarketOrderService, type PolymarketOrderService } from "@/backend/polymarket/clob";
 import { orderRepository } from "@/backend/db/orderRepository";
+import { describeRpcError } from "@/backend/errorReporting";
 import { createLogger } from "../logger";
 import {
   PolymarketInventory,
@@ -11,7 +12,7 @@ import {
   type InventoryPosition,
 } from "../polymarket/inventory";
 import { getTradingConfig } from "../polymarket/config";
-import type { PolymarketPosition } from "../polymarket/data";
+import { PositionsRateLimitError, type PolymarketPosition } from "../polymarket/data";
 
 const log = createLogger("position-seller");
 
@@ -114,9 +115,19 @@ export class PolymarketPositionSellerService {
   }: SellingDesk): Promise<InventoryPosition[]> {
     const positions = await inventory.read({
       skipRedeemable: true,
-      onApiError: (error) => log.warn("Position API unavailable; scanning both ledgers:", error),
+      onApiError: (error) => {
+        if (error instanceof PositionsRateLimitError) {
+          if (!error.duringCooldown) {
+            log.warn(`${error.message}; using on-chain position discovery`);
+          }
+          return;
+        }
+        log.warn("Position API unavailable; using on-chain position discovery:", error);
+      },
       onScanError: (error, protocolVersion) =>
-        log.warn(`Position transfer scan failed (${protocolVersion ?? "block number"}):`, error),
+        log.warn(
+          `Position transfer scan failed (${protocolVersion ?? "block number"}): ${describeRpcError(error)}`
+        ),
     });
     const openSells = new Set<string>(
       (await service.getOpenOrders())

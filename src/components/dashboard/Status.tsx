@@ -2,11 +2,14 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/utils/cn";
 import type { SwapStatus } from "@/types/viewModels";
 
+type StatusKind = SwapStatus | "draft";
+
 const status = cva(
   "inline-flex min-h-6 items-center gap-1.5 border border-ink px-2.5 py-1 text-[11px] leading-none font-semibold tracking-[0.1em]",
   {
     variants: {
       kind: {
+        draft: "bg-paper-3 text-ink-3",
         waiting: "bg-paper text-ink",
         ready: "bg-accent text-paper",
         done: "bg-yes text-paper",
@@ -18,7 +21,8 @@ const status = cva(
   }
 );
 
-const dotColor: Record<SwapStatus, string | null> = {
+const dotColor: Record<StatusKind, string | null> = {
+  draft: null,
   waiting: "bg-warn",
   ready: "bg-paper",
   done: null,
@@ -26,7 +30,8 @@ const dotColor: Record<SwapStatus, string | null> = {
   expired: null,
 };
 
-const label: Record<SwapStatus, string> = {
+const label: Record<StatusKind, string> = {
+  draft: "DRAFT",
   waiting: "WAITING",
   ready: "READY",
   done: "FILLED",
@@ -35,7 +40,7 @@ const label: Record<SwapStatus, string> = {
 };
 
 interface Props extends VariantProps<typeof status> {
-  kind: SwapStatus;
+  kind: StatusKind;
   className?: string;
 }
 

@@ -34,7 +34,7 @@ function parseBoundedInt(
  *         in: query
  *         schema:
  *           type: string
- *         description: Filter orders by owner address
+ *         description: Connected wallet (Safe or EOA) that created the orders
  *       - name: limit
  *         in: query
  *         schema:
@@ -124,7 +124,7 @@ export async function GET(request: NextRequest) {
         offsetNum
       );
     } else if (ownerRaw !== null) {
-      orders = await orderRepository.getPolyswapOrdersByOwner(ownerRaw, limitNum, offsetNum);
+      orders = await orderRepository.getPolyswapOrdersByAccount(ownerRaw, limitNum, offsetNum);
     } else {
       return apiError({
         status: 400,
@@ -162,10 +162,13 @@ export async function GET(request: NextRequest) {
  *       - Orders
  *     summary: Create a new order (consolidated)
  *     description: >
- *       Creates a draft DB row, prepares a shared Polymarket sentinel, builds
- *       ComposableCoW calldata, and returns both a single-tx and an
- *       approve+create batch. The sentinel is posted only after confirmed
- *       Safe authorization.
+ *       Creates a draft DB row, prepares a shared Polymarket sentinel and
+ *       returns the transactions authorising the conditional order. The
+ *       response is discriminated by `kind`: `safe` returns a single-tx and an
+ *       approve+create batch for the Safe; `cowshed` (EOA wallets) returns an
+ *       optional ComposableCowPoller approval plus one setup tx executed
+ *       through the wallet's CoW Shed. The sentinel is posted only after the
+ *       on-chain authorization is confirmed.
  *     requestBody:
  *       required: true
  *       content:
@@ -190,18 +193,18 @@ export async function GET(request: NextRequest) {
  *               startDate: { type: string, description: "ISO date, or now" }
  *               deadline: { type: string, format: date-time }
  *               marketId: { type: string }
- *               owner: { type: string, description: "Safe address" }
+ *               owner: { type: string, description: "Connected wallet: a Safe, or an EOA when EOA orders are enabled" }
  *     responses:
  *       200:
  *         description: Order bundle created
  *       400:
- *         description: Validation error
+ *         description: Validation error, or unsupported wallet
  *       404:
  *         description: Market not found
  *       502:
  *         description: Polymarket placement failed
  *       503:
- *         description: Polymarket CLOB API is down or in maintenance
+ *         description: Polymarket CLOB API is down or in maintenance, or CoW could not prepare an EOA order
  *       500:
  *         description: Server error
  */

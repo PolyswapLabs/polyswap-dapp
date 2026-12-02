@@ -1,7 +1,9 @@
-import type { Address, Hex } from "viem";
+import { encodeFunctionData, erc20Abi, maxUint256, type Address } from "viem";
+import type { CowShedOrderTxs, SafeOrderTxs } from "@/backend/interfaces/PolyswapOrder";
 import type { Expiry, Slippage } from "@/hooks/useCreateOrderForm";
-import type { SafeCall } from "@/client/safe/types";
+import { toTxCall, type TxCall } from "@/client/tx";
 import { DAY_MS } from "@/utils/time";
+import { COMPOSABLE_COW_POLLER } from "@/shared/cowShed";
 
 export const EXPIRY_OPTIONS: ReadonlyArray<{
   value: Expiry;
@@ -27,20 +29,6 @@ export function expiryRecapLabel(expiry: Expiry): string {
 export function deadlineFromExpiry(expiry: Expiry, now = Date.now()): string | undefined {
   const days = EXPIRY_OPTIONS.find((o) => o.value === expiry)?.days;
   return days ? new Date(now + days * DAY_MS).toISOString() : undefined;
-}
-
-interface TransactionPayload {
-  to: Address;
-  data: Hex;
-  value: string;
-}
-
-export function toSafeCall(tx: TransactionPayload): SafeCall {
-  return {
-    to: tx.to,
-    data: tx.data,
-    value: tx.value ? BigInt(tx.value) : 0n,
-  };
 }
 
 /** Scales a positive amount using 6 dp of integer math to avoid floating-point drift. */
@@ -77,21 +65,60 @@ export function computeMinBuyAmount(
   return scaled > 0n ? scaled.toString() : "1";
 }
 
-interface OrderTransactions {
-  sellAmount: string;
-  tx: TransactionPayload;
-  batchTx: TransactionPayload[];
-  fallbackSetupTx?: TransactionPayload | null;
-}
+type SafeOrderTransactions = Pick<SafeOrderTxs, "tx" | "batchTx"> &
+  Partial<Pick<SafeOrderTxs, "fallbackSetupTx">> & { sellAmount: string };
 
 /** The Safe batch for a new order, given the vault relayer's current allowance. */
-export function buildSafeCalls(order: OrderTransactions, allowance: bigint): SafeCall[] {
+export function buildSafeCalls(order: SafeOrderTransactions, allowance: bigint): TxCall[] {
   // Already approved for at least the sell amount: skip the approve step.
   const baseCalls =
-    allowance >= BigInt(order.sellAmount) ? [toSafeCall(order.tx)] : order.batchTx.map(toSafeCall);
+    allowance >= BigInt(order.sellAmount)
+      ? [toTxCall(order.tx)]
+      : order.batchTx.map((tx) => toTxCall(tx));
 
   // Fresh Safes ship with the default CompatibilityFallbackHandler, but CoW
   // needs ExtensibleFallbackHandler to read EIP-1271 sigs. The backend returns
   // this self-call only when the swap-out is required.
-  return order.fallbackSetupTx ? [toSafeCall(order.fallbackSetupTx), ...baseCalls] : baseCalls;
+  return order.fallbackSetupTx ? [toTxCall(order.fallbackSetupTx), ...baseCalls] : baseCalls;
+}
+
+/**
+ * A regular wallet's calls: approve the poller when needed, then one setup transaction that
+ * creates the order on the wallet's CoW Shed (and deploys the shed on first use).
+ */
+export function buildCowShedCalls(
+  order: Pick<CowShedOrderTxs, "approvalTx" | "setupTx" | "shedDeployed">,
+  sellSymbol: string
+): TxCall[] {
+  const setupLabel = order.shedDeployed
+    ? "Create the swap"
+    : "Set up your CoW Shed and create the swap";
+  return [
+    ...(order.approvalTx ? [toTxCall(order.approvalTx, `Approve ${sellSymbol}`)] : []),
+    toTxCall(order.setupTx, setupLabel),
+  ];
+}
+
+/** Preserve the original setup calldata and rebuild only the optional token approval. */
+export function resumeCowShedCalls(
+  setup: TxCall,
+  sellToken: Address,
+  sellSymbol: string,
+  sellAmount: bigint,
+  allowance: bigint
+): TxCall[] {
+  if (allowance >= sellAmount) return [setup];
+  return [
+    {
+      to: sellToken,
+      data: encodeFunctionData({
+        abi: erc20Abi,
+        functionName: "approve",
+        args: [COMPOSABLE_COW_POLLER, maxUint256],
+      }),
+      value: 0n,
+      label: `Approve ${sellSymbol}`,
+    },
+    setup,
+  ];
 }

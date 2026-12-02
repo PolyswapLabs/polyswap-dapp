@@ -68,7 +68,16 @@ model TagIndex {
 model PolyswapOrder {
   id                    Int       @id @default(autoincrement())
   orderHash             String?   @unique @map("order_hash") @db.VarChar(66)
+  // On-chain ComposableCoW owner: the Safe itself, or the EOA's CoW Shed proxy.
   owner                 String    @db.VarChar(42)
+  // "safe" | "cowshed" (CHECK constraint in the migration).
+  ownerType             String    @default("safe") @map("owner_type") @db.VarChar(16)
+  // Connected wallet that signs actions: equals `owner` for Safes, the EOA for CoW Shed orders.
+  account               String    @db.VarChar(42)
+  // Recipient of the bought tokens, as committed in the order's staticInput.
+  receiver              String    @db.VarChar(42)
+  // ComposableCowPoller schedule funding a CoW Shed order just-in-time.
+  pollerScheduleId      String?   @map("poller_schedule_id") @db.VarChar(66)
   handler               String?   @db.VarChar(42)
   sellToken             String    @map("sell_token") @db.VarChar(42)
   buyToken              String    @map("buy_token") @db.VarChar(42)
@@ -115,6 +124,7 @@ model PolyswapOrder {
 
   @@index([orderHash], map: "idx_polyswap_orders_order_hash")
   @@index([owner], map: "idx_polyswap_orders_owner")
+  @@index([account], map: "idx_polyswap_orders_account")
   @@index([handler], map: "idx_polyswap_orders_handler")
   @@index([sellToken], map: "idx_polyswap_orders_sell_token")
   @@index([buyToken], map: "idx_polyswap_orders_buy_token")
@@ -131,7 +141,7 @@ model PolyswapOrder {
 
 /// One protocol-funded Polymarket trigger can be shared by every PolySwap
 /// order that watches the same market outcome and threshold. The signed order
-/// is prepared before Safe authorization, but it is not posted to the CLOB
+/// is prepared before the order authorization, but it is not posted to the CLOB
 /// until a matching server-created conditional order is confirmed on-chain.
 model PolymarketSentinel {
   id                    Int       @id @default(autoincrement())

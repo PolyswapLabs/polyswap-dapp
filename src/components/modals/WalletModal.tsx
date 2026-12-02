@@ -26,13 +26,30 @@ interface ConnectorView {
 const META: Record<string, { label: string; blurb: string }> = {
   walletConnect: {
     label: "WalletConnect",
-    blurb: "Scan a QR or open in your Safe wallet of choice.",
+    blurb: "Scan a QR with a mobile wallet or your Safe wallet.",
+  },
+  injected: {
+    label: "Browser wallet",
+    blurb: "Connect the wallet installed in this browser.",
   },
 };
 
 function describe(c: Connector): { label: string; blurb: string } {
-  const meta = META[c.id] ?? META[c.type];
-  return meta ?? { label: c.name, blurb: "Connect with this wallet." };
+  return META[c.id] ?? { label: c.name, blurb: "Connect with this wallet." };
+}
+
+/**
+ * Safe auto-connects when the dApp loads inside a Safe iframe (via the safe() connector's
+ * unstable_getInfoTimeout), so it is never a clickable option. EIP-6963 browser wallets announce
+ * themselves with their rdns as id, and the generic `injected` connector only matters when none did.
+ */
+export function visibleConnectors(connectors: readonly Connector[]) {
+  const hasAnnouncedWallets = connectors.some((c) => c.type === "injected" && c.id !== "injected");
+  return connectors.filter((c) => {
+    if (c.id === "safe") return false;
+    if (c.type !== "injected") return true;
+    return c.id !== "injected" || !hasAnnouncedWallets;
+  });
 }
 
 export function WalletModal({ open, onClose, onConnected }: Props) {
@@ -57,15 +74,10 @@ export function WalletModal({ open, onClose, onConnected }: Props) {
 
   const list = useMemo<ConnectorView[]>(
     () =>
-      connectors
-        // Safe auto-connects when the dApp loads inside a Safe iframe (via the
-        // safe() connector's unstable_getInfoTimeout). Don't show it as a clickable
-        // option outside iframe context — it would just fail.
-        .filter((c) => c.id !== "safe")
-        .map((c) => ({
-          connector: c,
-          ...describe(c),
-        })),
+      visibleConnectors(connectors).map((c) => ({
+        connector: c,
+        ...describe(c),
+      })),
     [connectors]
   );
 
@@ -77,11 +89,11 @@ export function WalletModal({ open, onClose, onConnected }: Props) {
   }, [open, isConnected, onConnected, onClose]);
 
   return (
-    <Modal open={open} onClose={onClose} title="Connect a Safe wallet" size="sm">
+    <Modal open={open} onClose={onClose} title="Connect a wallet" size="sm">
       <div className="flex flex-col gap-3 p-5">
         <p className="border border-ink bg-paper-2 px-3 py-2.5 text-sm">
-          Polyswap currently only supports <strong>Safe wallets</strong>. Open the dapp inside the
-          Safe app, or connect via WalletConnect from your Safe wallet.
+          Using a <strong>Safe</strong>? Open the dapp inside the Safe app, or connect it via
+          WalletConnect.
         </p>
 
         <ul className="mt-2 flex flex-col gap-2">
@@ -98,9 +110,15 @@ export function WalletModal({ open, onClose, onConnected }: Props) {
                     "hover:bg-paper-3 disabled:cursor-not-allowed disabled:opacity-60"
                   )}
                 >
-                  <div>
-                    <p className="font-serif text-lg">{label}</p>
-                    <p className="text-xs text-ink-3">{blurb}</p>
+                  <div className="flex items-start gap-3">
+                    {connector.icon && (
+                      // eslint-disable-next-line @next/next/no-img-element -- EIP-6963 icons are data URIs
+                      <img src={connector.icon} alt="" className="mt-1 size-6" />
+                    )}
+                    <div>
+                      <p className="font-serif text-lg">{label}</p>
+                      <p className="text-xs text-ink-3">{blurb}</p>
+                    </div>
                   </div>
                   <span className="mt-1 text-ink-3" aria-hidden>
                     {pending ? (

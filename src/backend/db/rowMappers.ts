@@ -6,7 +6,11 @@ import type {
 } from "@prisma/client";
 import { parseProtocolVersion } from "@/shared/polymarket/protocol";
 import type { MarketRow } from "@/backend/interfaces/Market";
-import type { PolymarketSentinelRow, PolyswapOrderRow } from "@/backend/interfaces/PolyswapOrder";
+import type {
+  OrderOwnerType,
+  PolymarketSentinelRow,
+  PolyswapOrderRow,
+} from "@/backend/interfaces/PolyswapOrder";
 
 export type OrderStatus = "draft" | "live" | "filled" | "canceled" | "errored" | "expired";
 
@@ -45,6 +49,10 @@ export function toPolyswapOrderRow(o: PrismaPolyswapOrder): PolyswapOrderRow {
     id: o.id,
     order_hash: o.orderHash,
     owner: o.owner,
+    owner_type: o.ownerType as OrderOwnerType,
+    account: o.account,
+    receiver: o.receiver,
+    poller_schedule_id: o.pollerScheduleId,
     handler: o.handler ?? "",
     sell_token: o.sellToken,
     buy_token: o.buyToken,

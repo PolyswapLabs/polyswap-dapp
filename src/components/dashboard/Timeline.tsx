@@ -15,6 +15,12 @@ interface Step {
 }
 
 function buildSteps(order: OrderViewModel): Step[] {
+  if (order.phase === "draft") {
+    return [
+      { Icon: Icon.plus, label: "Draft prepared", state: "past" },
+      { Icon: Icon.timer, label: "Swap goes live after confirmation", state: "future" },
+    ];
+  }
   const isWaiting = order.status === "waiting" || order.status === "ready";
   const isFilled = order.status === "done";
   const isCancelled = order.status === "cancelled";

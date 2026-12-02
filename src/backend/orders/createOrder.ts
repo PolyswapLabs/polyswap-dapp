@@ -1,26 +1,26 @@
-import { encodeFunctionData, erc20Abi, getAddress, maxUint256, type Address } from "viem";
+import type { Address } from "viem";
 import type { MarketRow } from "@/backend/interfaces/Market";
 import type {
-  ConditionalOrderParams,
+  CreateOrderResponse,
   PolymarketSentinelRow,
-  PolyswapOrderData,
 } from "@/backend/interfaces/PolyswapOrder";
 import { createLogger } from "@/backend/logger";
 import type { CreateOrderInput } from "@/backend/orders/createOrderRequest";
+import {
+  prepareCowShedOrder,
+  prepareSafeOrder,
+  type OrderTerms,
+  type PreparedOrder,
+} from "@/backend/orders/orderAuthorization";
 import { getPolyswapHandlerAddress } from "@/backend/polymarket/config";
-import { createCowAppDataHashOrDefault } from "@/backend/services/cowAppDataService";
+import { detectAccountKind, type AccountKind } from "@/backend/rpc/accountKind";
+import { getPublicClient } from "@/backend/rpc/clients";
 import { marketRepository } from "@/backend/db/marketRepository";
 import { orderRepository } from "@/backend/db/orderRepository";
 import { getOrCreateSentinel } from "@/backend/services/polymarketSentinelService";
 import { getClobAvailability } from "@/backend/polymarket/status";
-import { buildFallbackHandlerSetupTx } from "@/backend/services/safeFallbackHandlerService";
-import {
-  createConditionalOrderParams,
-  encodeCreateWithContextCallData,
-} from "@/backend/services/transactionEncodingService";
 import { calculateOrderHash } from "@/backend/utils/conditionalOrderCodec";
 import type { ApiErrorOptions } from "@/server/apiError";
-import { COMPOSABLE_COW } from "@/shared/contracts";
 import {
   getTradingAssetIds,
   parseProtocolVersion,
@@ -32,9 +32,6 @@ import { fetchClobBestAsk } from "@/shared/polymarket/clob";
 
 const log = createLogger("api-orders");
 
-const VAULT_RELAYER: Address = getAddress(
-  process.env.VAULT_RELAYER ?? "0xC92E8bdf79f0507f65a392b0ab4667716BFE0110"
-);
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_DEADLINE_DAYS = 30;
 const MAX_DEADLINE_DAYS = 365;
@@ -53,6 +50,7 @@ function reject(rejection: ApiErrorOptions): never {
 
 interface OrderPlan {
   input: CreateOrderInput;
+  wallet: Exclude<AccountKind, "unsupported">;
   market: MarketRow;
   protocolVersion: ProtocolVersion;
   tokenId: string;
@@ -240,42 +238,52 @@ async function prepareSentinel(plan: OrderPlan): Promise<PolymarketSentinelRow> 
   }
 }
 
-function buildOrderParams(
-  plan: OrderPlan,
-  sentinel: PolymarketSentinelRow,
-  appData: string
-): ConditionalOrderParams {
-  const { input, market, protocolVersion, deadline } = plan;
-  const orderData: PolyswapOrderData = {
+function orderTerms(plan: OrderPlan, sentinel: PolymarketSentinelRow): OrderTerms {
+  const { input, deadline } = plan;
+  return {
     sellToken: input.sellToken,
     buyToken: input.buyToken,
-    receiver: input.owner,
     sellAmount: input.sellAmount,
     minBuyAmount: input.minBuyAmount,
     t0: Math.floor(input.startDate.getTime() / 1000).toString(),
     t: Math.floor(deadline.getTime() / 1000).toString(),
     polymarketOrderHash: sentinel.polymarket_order_hash,
-    appData,
     polymarketMakerAmount: sentinel.polymarket_maker_amount,
   };
-  return createConditionalOrderParams(orderData, {
-    negRisk: market.neg_risk,
-    protocolVersion,
-  });
+}
+
+async function prepareOrder(
+  plan: OrderPlan,
+  sentinel: PolymarketSentinelRow
+): Promise<PreparedOrder> {
+  const terms = orderTerms(plan, sentinel);
+  const trading = { protocolVersion: plan.protocolVersion, negRisk: plan.market.neg_risk };
+  if (plan.wallet === "safe") return prepareSafeOrder(plan.input.owner, terms, trading);
+  try {
+    return await prepareCowShedOrder(plan.input.owner, terms, trading);
+  } catch (error) {
+    reject({
+      status: 503,
+      error: "Order setup unavailable",
+      message: "Could not prepare your order with CoW Protocol. Please try again.",
+      code: "COW_SHED_SETUP_FAILED",
+      cause: error,
+    });
+  }
 }
 
 async function saveDraftOrder(
   plan: OrderPlan,
   sentinel: PolymarketSentinelRow,
-  params: ConditionalOrderParams,
-  orderHash: string,
-  appData: string
+  prepared: PreparedOrder,
+  orderHash: string
 ): Promise<number> {
   const { input, deadline, explicitDeadline } = plan;
   try {
     return await orderRepository.insertPolyswapOrderFromForm({
+      ownership: prepared.ownership,
       orderHash,
-      handler: params.handler,
+      handler: prepared.params.handler,
       sellToken: input.sellToken,
       buyToken: input.buyToken,
       sellAmount: input.sellAmount,
@@ -283,12 +291,11 @@ async function saveDraftOrder(
       startDate: input.startDate.toISOString(),
       deadline: deadline.toISOString(),
       marketId: input.marketId,
-      owner: input.owner,
       outcomeSelected: input.selectedOutcome,
       betPercentageValue: input.betPercentage,
       polymarketOrderHash: sentinel.polymarket_order_hash,
-      appData,
-      salt: params.salt,
+      appData: prepared.appData,
+      salt: prepared.params.salt,
       explicitDeadline,
       polymarketMakerAmount: sentinel.polymarket_maker_amount,
       sentinelId: sentinel.id,
@@ -298,7 +305,22 @@ async function saveDraftOrder(
   }
 }
 
+/** Safes and plain or EIP-7702 EOAs can create orders; other contracts can't. */
+async function resolveWallet(owner: Address): Promise<OrderPlan["wallet"]> {
+  const kind = await detectAccountKind(getPublicClient(), owner);
+  if (kind === "unsupported") {
+    reject({
+      status: 400,
+      error: "Unsupported wallet",
+      message: "PolySwap supports Safe wallets and regular (EOA) wallets.",
+      code: "UNSUPPORTED_WALLET",
+    });
+  }
+  return kind;
+}
+
 async function planOrder(input: CreateOrderInput): Promise<OrderPlan> {
+  const wallet = await resolveWallet(input.owner);
   const market = await loadMarket(input.marketId);
   const { deadline, explicitDeadline } = resolveDeadline(
     input.requestedDeadline,
@@ -312,43 +334,23 @@ async function planOrder(input: CreateOrderInput): Promise<OrderPlan> {
   const postOnly = isPolymarketSentinelPostOnly();
   if (postOnly) await assertPostOnlyDoesNotCross(tokenId, input.betPercentage);
 
-  return { input, market, protocolVersion, tokenId, postOnly, deadline, explicitDeadline };
+  return { input, wallet, market, protocolVersion, tokenId, postOnly, deadline, explicitDeadline };
 }
 
-/** Prepares the sentinel, saves the draft and returns the transactions the Safe must send. */
-export async function createOrder(input: CreateOrderInput) {
+/** Prepares the sentinel, saves the draft and returns the transactions the wallet must send. */
+export async function createOrder(input: CreateOrderInput): Promise<CreateOrderResponse> {
   const plan = await planOrder(input);
   const sentinel = await prepareSentinel(plan);
-  const appData = await createCowAppDataHashOrDefault();
-
-  const params = buildOrderParams(plan, sentinel, appData);
-  const orderHash = calculateOrderHash(params);
-  const createCalldata = encodeCreateWithContextCallData(params);
-  const approveCalldata = encodeFunctionData({
-    abi: erc20Abi,
-    functionName: "approve",
-    args: [VAULT_RELAYER, maxUint256],
-  });
-
-  const orderId = await saveDraftOrder(plan, sentinel, params, orderHash, appData);
-
-  // Fresh Safes haven't installed CoW's ExtensibleFallbackHandler yet. The setup self-call is
-  // returned with the bundle so the frontend can prepend it to whichever path it submits
-  // (single create vs. approve+create). Failures here are non-fatal: we just skip the prepend.
-  const fallbackSetupTx = await buildFallbackHandlerSetupTx(input.owner);
+  const prepared = await prepareOrder(plan, sentinel);
+  const orderHash = calculateOrderHash(prepared.params);
+  const orderId = await saveDraftOrder(plan, sentinel, prepared, orderHash);
 
   return {
     orderId,
     polymarketOrderHash: sentinel.polymarket_order_hash,
     orderHash,
-    tx: { to: COMPOSABLE_COW, data: createCalldata, value: "0" },
-    batchTx: [
-      { to: input.sellToken, data: approveCalldata, value: "0" },
-      { to: COMPOSABLE_COW, data: createCalldata, value: "0" },
-    ],
-    fallbackSetupTx,
     sellToken: input.sellToken,
     sellAmount: input.sellAmount,
-    vaultRelayer: VAULT_RELAYER,
+    ...prepared.txs,
   };
 }

@@ -11,6 +11,7 @@ export interface SwapEstimates {
   amountInUsd: number;
   amountOutEstimate: number;
   isLoading: boolean;
+  isQuotePending: boolean;
   isQuoteError: boolean;
   quoteErrorType: string | null;
   quoteErrorMessage: string | null;
@@ -58,7 +59,9 @@ export function useSwapEstimates({
     }
   }, [fromToken, amountIn]);
 
-  const quoteQuery = useQuote(toQuoteParams(fromToken, toToken, sellAmountWei, userAddress));
+  const quoteParams = toQuoteParams(fromToken, toToken, sellAmountWei, userAddress);
+  const quoteQuery = useQuote(quoteParams);
+  const isQuotePending = quoteParams !== null && quoteQuery.isPending;
 
   return useMemo<SwapEstimates>(() => {
     const fromPrice = fromPriceQuery.data ?? null;
@@ -90,7 +93,8 @@ export function useSwapEstimates({
     return {
       amountInUsd,
       amountOutEstimate,
-      isLoading: fromPriceQuery.isLoading || quoteQuery.isLoading,
+      isLoading: fromPriceQuery.isLoading || isQuotePending,
+      isQuotePending,
       isQuoteError: quoteQuery.isError,
       quoteErrorType,
       quoteErrorMessage,
@@ -101,7 +105,7 @@ export function useSwapEstimates({
     fromPriceQuery.isLoading,
     toToken,
     quoteQuery.data,
-    quoteQuery.isLoading,
+    isQuotePending,
     quoteQuery.isError,
     quoteQuery.error,
   ]);

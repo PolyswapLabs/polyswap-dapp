@@ -4,7 +4,9 @@ import { assertRequiredEnv, readIntervals, readMode, type Mode } from "@/backend
 import { buildServices } from "@/backend/listener/services";
 import { backfillOrderUids } from "@/backend/listener/startup/backfillOrderUids";
 import { catchupHistoricalEvents } from "@/backend/listener/startup/catchupHistoricalEvents";
+import { checkCowShedDeployment } from "@/backend/listener/startup/checkCowShedDeployment";
 import { createLogger, getActiveLogLevel } from "@/backend/logger";
+import { getPublicClient } from "@/backend/rpc/clients";
 
 const log = createLogger("listener");
 
@@ -30,6 +32,7 @@ async function main(): Promise<void> {
   log.info("database connection verified");
 
   if (mode !== "markets") {
+    await checkCowShedDeployment(getPublicClient());
     log.info("starting (catch-up + WebSocket subscriptions)");
     await catchupHistoricalEvents(eventOptions);
     await backfillOrderUids();

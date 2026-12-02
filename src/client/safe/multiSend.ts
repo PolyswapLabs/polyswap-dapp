@@ -1,5 +1,5 @@
 import { concatHex, encodeFunctionData, numberToHex, size, type Address, type Hex } from "viem";
-import type { SafeCall } from "./types";
+import type { TxCall } from "@/client/tx";
 
 /**
  * Polygon `MultiSendCallOnly` — the variant that disallows DELEGATECALL inside
@@ -30,7 +30,7 @@ const MULTI_SEND_ABI = [
  * MultiSendCallOnly forwards the outer value to each sub-call per the
  * packed `value` field. Throws if `calls` is empty.
  */
-export function encodeMultiSend(calls: SafeCall[]): { to: Address; data: Hex; value: bigint } {
+export function encodeMultiSend(calls: TxCall[]): { to: Address; data: Hex; value: bigint } {
   if (calls.length === 0) throw new Error("encodeMultiSend: calls must not be empty");
 
   const packed = concatHex(

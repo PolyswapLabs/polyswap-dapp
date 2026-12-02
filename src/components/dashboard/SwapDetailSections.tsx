@@ -1,11 +1,12 @@
 import type { ReactNode } from "react";
-import type { Address } from "viem";
 import { Icon, PolymarketIcon } from "@/components/icons";
 import { Button } from "@/components/primitives/Button";
 import { BackLink, DefinitionRow, ErrorAlert } from "@/components/primitives/PageBlocks";
 import { Shimmer } from "@/components/primitives/Shimmer";
 import { TokenLogo } from "@/components/primitives/TokenLogo";
+import type { OrderTxAction } from "@/client/pendingTx";
 import type { OrderViewModel } from "@/hooks/orders/orderMapper";
+import type { DraftSigningState } from "@/hooks/useCancelSwap";
 import { formatDate, formatDateTime, formatNumber, formatPercent } from "@/utils/format";
 import { polymarketEventUrl } from "@/utils/links";
 import type { MarketViewModel } from "@/types/viewModels";
@@ -16,12 +17,16 @@ interface SwapHeaderProps {
   marketQuestion: string | undefined;
   isTitlePending: boolean;
   cancellable: boolean;
-  /** Draft whose Safe transaction is not confirmed yet: cancel is locked until it goes live. */
-  confirming: boolean;
+  draftSigning: DraftSigningState | null;
+  resuming: boolean;
   cancelPending: boolean;
+  /** The order action whose transaction was sent but has no known outcome yet. */
+  pendingTx: OrderTxAction | null;
   cancelError: string | null;
   cancelNotice: string | null;
   onCancel: () => void;
+  onCheckStatus: () => void;
+  onResumeSigning: () => void;
 }
 
 export function SwapHeader({
@@ -29,82 +34,118 @@ export function SwapHeader({
   marketQuestion,
   isTitlePending,
   cancellable,
-  confirming,
+  draftSigning,
+  resuming,
   cancelPending,
+  pendingTx,
   cancelError,
   cancelNotice,
   onCancel,
+  onCheckStatus,
+  onResumeSigning,
 }: SwapHeaderProps) {
+  const checkStatusLabel = pendingTx ? CHECK_STATUS_LABEL[pendingTx] : null;
+
   return (
     <div className="border-b border-ink pb-6 lg:pb-8">
-      <BackLink href="/dashboard">Back to my swaps</BackLink>
-      <div className="mt-3 flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-start gap-3">
-            {isTitlePending ? (
-              <Shimmer className="h-16 max-w-3xl flex-1 sm:h-20" />
-            ) : (
-              <h1 className="max-w-4xl font-serif text-2xl leading-tight text-balance sm:text-3xl lg:text-[40px]">
-                {marketQuestion ?? order.nickname}
-              </h1>
-            )}
-            <span className="mt-1 shrink-0">
-              <Status
-                kind={order.status}
-                className="min-h-8 px-3 text-xs sm:min-h-9 sm:px-4 sm:text-[13px]"
-              />
-            </span>
-          </div>
-          <p className="mt-2 text-xs text-ink-3 sm:text-sm">
-            {marketQuestion ? <>{order.nickname} · </> : null}
-            <span className="num">
+      <div className="flex items-center justify-between gap-3">
+        <BackLink href="/dashboard">Back to my swaps</BackLink>
+        <Status
+          kind={order.phase === "draft" ? "draft" : order.status}
+          className="min-h-8 shrink-0 px-3 text-xs sm:min-h-9 sm:px-4 sm:text-[13px]"
+        />
+      </div>
+      <div className="mt-4 sm:mt-5">
+        {isTitlePending ? (
+          <Shimmer className="h-16 max-w-3xl sm:h-20" />
+        ) : (
+          <h1 className="max-w-4xl font-serif text-2xl leading-tight text-pretty wrap-break-word min-[360px]:text-[28px] sm:text-3xl lg:text-[40px]">
+            {marketQuestion ?? order.nickname}
+          </h1>
+        )}
+      </div>
+      <div className="mt-3 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div className="min-w-0">
+          {marketQuestion && <p className="font-medium wrap-break-word">{order.nickname}</p>}
+          <div className="flex flex-wrap gap-x-3 gap-y-1 text-sm text-ink-3">
+            <span className="num wrap-anywhere">
               {formatNumber(order.sellAmount, 2)} {order.sellSymbol}
-            </span>{" "}
-            · expires {formatDate(order.endTime)}
-          </p>
-          <OrderErrorNotice order={order} />
+            </span>
+            <span>Expires {formatDate(order.endTime)}</span>
+          </div>
         </div>
-        {cancellable && (
-          <div className="flex flex-col items-end gap-1">
-            <Button
-              variant="ink"
-              size="md"
-              disabled={confirming || cancelPending}
-              onClick={onCancel}
-            >
-              {confirming ? (
-                <span aria-hidden className="pulse-dot size-1.5 rounded-full bg-paper" />
-              ) : (
-                <Icon.trash size={14} aria-hidden />
-              )}
-              {cancelButtonLabel(confirming, cancelPending)}
-            </Button>
-            {confirming && (
-              <p className="max-w-56 text-right text-xs text-ink-3">
-                You can cancel once your Safe transaction is confirmed.
+        {(cancellable || draftSigning || checkStatusLabel) && (
+          <div className="flex min-w-0 flex-col gap-2 sm:max-w-72 sm:shrink-0">
+            {(checkStatusLabel || cancellable) && (
+              <Button
+                className="max-w-full self-end text-left"
+                disabled={!checkStatusLabel && cancelPending}
+                onClick={checkStatusLabel ? onCheckStatus : onCancel}
+              >
+                {checkStatusLabel ? (
+                  <span aria-hidden className="pulse-dot size-1.5 shrink-0 rounded-full bg-paper" />
+                ) : (
+                  <Icon.trash size={14} className="shrink-0" aria-hidden />
+                )}
+                {checkStatusLabel ?? (cancelPending ? "Cancelling…" : "Cancel swap")}
+              </Button>
+            )}
+            {draftSigning === "ready" && (
+              <Button
+                className="max-w-full self-end text-left"
+                disabled={resuming}
+                onClick={onResumeSigning}
+              >
+                {resuming ? "Checking swap…" : "Continue signing"}
+                <Icon.arrowRight size={14} className="shrink-0" aria-hidden />
+              </Button>
+            )}
+            {draftSigning && (
+              <p role="status" className="text-right text-sm text-ink-3">
+                {DRAFT_SIGNING_COPY[draftSigning]}
               </p>
             )}
             {cancelNotice && (
-              <p role="status" className="max-w-56 text-right text-xs text-ink-3">
+              <p role="status" className="text-right text-sm text-ink-3">
                 {cancelNotice}
               </p>
             )}
           </div>
         )}
       </div>
+      <OrderErrorNotice order={order} />
       {cancelError && <ErrorAlert className="mt-4 px-4 py-3 text-sm">{cancelError}</ErrorAlert>}
     </div>
   );
 }
 
-function cancelButtonLabel(confirming: boolean, cancelPending: boolean): string {
-  if (confirming) return "Confirming on-chain…";
-  return cancelPending ? "Cancelling…" : "Cancel swap";
-}
+const CHECK_STATUS_LABEL: Record<OrderTxAction, string> = {
+  create: "Creation pending · Check status",
+  cancel: "Cancellation pending · Check status",
+};
+
+const DRAFT_SIGNING_COPY: Record<DraftSigningState, string> = {
+  ready: "Your swap goes live after the creation transaction confirms.",
+  submitted: "You can cancel once the swap is live.",
+  confirmed: "Confirmed on-chain. Waiting for the dashboard to update.",
+  unavailable: "Signing details are unavailable in this browser.",
+  expired: "This draft has expired. Start a new swap to continue.",
+  paused: "Swap creation is temporarily paused.",
+};
 
 export function RetryNote({ retryAt }: { retryAt: number | null }) {
   if (retryAt === null || retryAt <= Math.floor(Date.now() / 1000)) return null;
   return <> · retry around {formatDateTime(retryAt * 1000)}</>;
+}
+
+/** A live CoW Shed order the wallet can no longer fund: the poller can't pull the sell amount. */
+export function FundingShortfallNotice({ order }: { order: OrderViewModel }) {
+  return (
+    <ErrorAlert className="mt-4 px-4 py-3 text-sm">
+      Your wallet&apos;s {order.sellSymbol} balance or approval no longer covers this swap. Top it
+      up before the trigger fires, or the swap can&apos;t settle.
+    </ErrorAlert>
+  );
 }
 
 function OrderErrorNotice({ order }: { order: OrderViewModel }) {
@@ -183,28 +224,16 @@ function cowOrderCaption(order: OrderViewModel): string {
     : "Will appear here once the trigger fires and the swap settles.";
 }
 
-export function CowOrderCard({
-  order,
-  walletAddress,
-}: {
-  order: OrderViewModel;
-  walletAddress: Address | undefined;
-}) {
+export function CowOrderCard({ order }: { order: OrderViewModel }) {
   return (
     <section aria-label="CoW order" className="border border-ink bg-paper p-5">
-      <CowExplorerLink order={order} walletAddress={walletAddress} />
+      <CowExplorerLink order={order} />
       <p className="mt-2 text-xs text-ink-3">{cowOrderCaption(order)}</p>
     </section>
   );
 }
 
-function CowExplorerLink({
-  order,
-  walletAddress,
-}: {
-  order: OrderViewModel;
-  walletAddress: Address | undefined;
-}) {
+function CowExplorerLink({ order }: { order: OrderViewModel }) {
   if (order.phase === "filled" && order.orderUid) {
     return (
       <ExternalLink href={`https://explorer.cow.fi/pol/orders/${order.orderUid}`}>
@@ -212,17 +241,13 @@ function CowExplorerLink({
       </ExternalLink>
     );
   }
-  if (walletAddress) {
-    return (
-      <ExternalLink href={`https://explorer.cow.fi/pol/address/${walletAddress}`}>
-        See this wallet&apos;s orders on CoW Explorer
-      </ExternalLink>
-    );
-  }
+  // CoW indexes orders under their on-chain owner: the Safe, or the EOA's CoW Shed.
   return (
-    <p className="text-sm text-ink-3">
-      Order will appear on CoW Explorer once the watch-tower picks it up.
-    </p>
+    <ExternalLink href={`https://explorer.cow.fi/pol/address/${order.owner}`}>
+      {order.ownerType === "cowshed"
+        ? "See your CoW Shed's orders on CoW Explorer"
+        : "See this wallet's orders on CoW Explorer"}
+    </ExternalLink>
   );
 }
 

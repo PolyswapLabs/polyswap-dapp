@@ -2,14 +2,16 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { erc20Abi, isAddress, type Address } from "viem";
+import { erc20Abi, isAddress, type Address, type Hash } from "viem";
 import { usePublicClient } from "wagmi";
 import { useQueryClient } from "@tanstack/react-query";
 import { useWalletModal } from "@/components/modals/WalletModalProvider";
 import type { CreateFormState } from "@/hooks/useCreateOrderForm";
 import { ordersQueryKey } from "@/hooks/useOrders";
 import type { SwapEstimates } from "@/hooks/useSwapEstimates";
+import type { TxSignModalProps } from "@/components/modals/TxSignModal";
 import {
+  buildCowShedCalls,
   buildSafeCalls,
   computeMinBuyAmount,
   deadlineFromExpiry,
@@ -20,7 +22,7 @@ import { postOnlyCrossingMessage, type PostOnlyBuyCheck } from "@/shared/orders/
 import { capturePostHogEvent } from "@/client/analytics";
 import { formatQuoteError } from "@/client/orders/quoteErrors";
 import { createPolyswapOrder } from "@/client/api/polyswapApi";
-import type { SafeCall } from "@/client/safe/types";
+import { writeCreationSigning } from "@/client/pendingTx";
 import type { MarketViewModel } from "@/types/viewModels";
 
 export const CREATION_PAUSED_MESSAGE =
@@ -30,7 +32,8 @@ interface SubmitSwapParams {
   market: MarketViewModel | null | undefined;
   state: CreateFormState;
   estimates: SwapEstimates;
-  safeAddress: Address | undefined;
+  /** Connected wallet: a Safe, or an EOA trading through its CoW Shed. */
+  account: Address | undefined;
   walletReady: boolean;
   orderCreationDisabled: boolean;
   postOnlyEnabled: boolean;
@@ -44,12 +47,12 @@ function requireAddress(address: string, role: "Sell" | "Buy"): Address {
   return address;
 }
 
-/** Validates the create form, creates the draft order and opens the Safe flow. */
+/** Validates the create form, creates the draft order and opens the wallet's signing flow. */
 export function useSubmitSwap({
   market,
   state,
   estimates,
-  safeAddress,
+  account,
   walletReady,
   orderCreationDisabled,
   postOnlyEnabled,
@@ -61,7 +64,10 @@ export function useSubmitSwap({
   const router = useRouter();
 
   const [signOpen, setSignOpen] = useState(false);
-  const [calls, setCalls] = useState<SafeCall[] | null>(null);
+  const [signing, setSigning] = useState<Pick<
+    TxSignModalProps,
+    "wallet" | "calls" | "target" | "account"
+  > | null>(null);
   const [signingError, setSigningError] = useState<string | null>(null);
   const [isPreparingTx, setIsPreparingTx] = useState(false);
   const orderIdRef = useRef<number | null>(null);
@@ -100,7 +106,7 @@ export function useSubmitSwap({
       setSigningError(blocker);
       return;
     }
-    if (!safeAddress || !walletReady) {
+    if (!account || !walletReady) {
       wallet.open();
       return;
     }
@@ -138,10 +144,11 @@ export function useSubmitSwap({
         startDate: "now",
         deadline: deadlineFromExpiry(state.expiry),
         marketId: market.id,
-        owner: safeAddress,
+        owner: account,
       });
 
       orderIdRef.current = order.orderId;
+      const target = { orderId: order.orderId, action: "create" as const };
       capturePostHogEvent("swap_draft_created", {
         order_id: order.orderId,
         market_id: market.id,
@@ -150,14 +157,24 @@ export function useSubmitSwap({
         expiry: state.expiry,
       });
 
-      const allowance = await publicClient.readContract({
-        address: order.sellToken,
-        abi: erc20Abi,
-        functionName: "allowance",
-        args: [safeAddress, order.vaultRelayer],
+      const calls =
+        order.kind === "cowshed"
+          ? buildCowShedCalls(order, fromToken.symbol)
+          : buildSafeCalls(
+              order,
+              await publicClient.readContract({
+                address: order.sellToken,
+                abi: erc20Abi,
+                functionName: "allowance",
+                args: [account, order.vaultRelayer],
+              })
+            );
+      writeCreationSigning(account, order.orderId, {
+        orderHash: order.orderHash as Hash,
+        calls,
+        ts: Date.now(),
       });
-
-      setCalls(buildSafeCalls(order, allowance));
+      setSigning({ wallet: order.kind === "cowshed" ? "eoa" : "safe", target, account, calls });
       setSignOpen(true);
     } catch (err) {
       setSigningError(getErrorMessage(err, "Something went wrong."));
@@ -170,7 +187,7 @@ export function useSubmitSwap({
     // The draft row already exists; the listener flips it to live once the
     // ConditionalOrderCreated event is observed. Invalidate the orders query
     // so the next refetch picks the new row up.
-    queryClient.invalidateQueries({ queryKey: ordersQueryKey(safeAddress) });
+    queryClient.invalidateQueries({ queryKey: ordersQueryKey(account) });
     setSignOpen(false);
     const orderId = orderIdRef.current;
     if (orderId !== null) {
@@ -179,10 +196,19 @@ export function useSubmitSwap({
     }
   };
 
-  const signModal = calls && {
+  // The detail page can resume either an unsigned draft or a submitted transaction.
+  const onClose = () => {
+    setSignOpen(false);
+    if (signing?.target.action === "create") {
+      void queryClient.invalidateQueries({ queryKey: ordersQueryKey(signing.account) });
+      router.push(`/dashboard/${signing.target.orderId}`);
+    }
+  };
+
+  const signModal = signing && {
+    ...signing,
     open: signOpen,
-    onClose: () => setSignOpen(false),
-    calls,
+    onClose,
     onConfirmed,
   };
 

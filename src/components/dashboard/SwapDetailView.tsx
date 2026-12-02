@@ -4,12 +4,21 @@ import Link from "next/link";
 import { useAccount } from "wagmi";
 import { DetailSkeleton } from "@/components/primitives/DetailSkeleton";
 import { PageMessage } from "@/components/primitives/PageBlocks";
-import { SafeSignModal } from "@/components/modals/SafeSignModal";
+import { TxSignModal } from "@/components/modals/TxSignModal";
 import { useCancelSwap } from "@/hooks/useCancelSwap";
-import { useOrder } from "@/hooks/useOrders";
+import { useCowShedFunds } from "@/hooks/useCowShedFunds";
+import { useCowShedOrderFunds } from "@/hooks/useCowShedOrderFunds";
+import { useOrder, useOrders } from "@/hooks/useOrders";
 import { useOrderOddsSeries } from "@/hooks/useOrderOddsSeries";
 import { OddsTracker } from "./OddsTracker";
-import { CowOrderCard, DealCard, MarketLinkCard, SwapHeader } from "./SwapDetailSections";
+import { ShedFundsPanel } from "./ShedFundsCard";
+import {
+  CowOrderCard,
+  DealCard,
+  FundingShortfallNotice,
+  MarketLinkCard,
+  SwapHeader,
+} from "./SwapDetailSections";
 import { Timeline } from "./Timeline";
 
 interface Props {
@@ -18,12 +27,23 @@ interface Props {
 
 export function SwapDetailView({ orderId }: Props) {
   const { order, isLoading, isError, errorMessage, walletConnected } = useOrder(orderId);
-  const { address } = useAccount();
   const series = useOrderOddsSeries(order);
-  const { cancel, pending, error, notice, modalProps } = useCancelSwap(
-    order,
-    series.market?.question
-  );
+  const { address } = useAccount();
+  const { orders } = useOrders();
+  const { fundingShortfall } = useCowShedOrderFunds(order);
+  const shedFunds = useCowShedFunds(address, orders);
+  const {
+    cancel,
+    pending,
+    pendingTx,
+    checkStatus,
+    draftSigning,
+    resumeSigning,
+    resuming,
+    error,
+    notice,
+    modalProps,
+  } = useCancelSwap(order, shedFunds, series.market?.question);
 
   if (!walletConnected) {
     return <PageMessage>Connect your wallet to view this swap.</PageMessage>;
@@ -55,13 +75,19 @@ export function SwapDetailView({ orderId }: Props) {
         order={order}
         marketQuestion={market?.question}
         isTitlePending={series.isMarketPending}
-        cancellable={order.phase === "draft" || order.phase === "live"}
-        confirming={order.phase === "draft"}
+        cancellable={order.phase === "live"}
+        draftSigning={draftSigning}
+        resuming={resuming}
         cancelPending={pending}
+        pendingTx={pendingTx}
         cancelError={error}
         cancelNotice={notice}
         onCancel={() => void cancel()}
+        onCheckStatus={checkStatus}
+        onResumeSigning={() => void resumeSigning()}
       />
+
+      {order.phase === "live" && fundingShortfall && <FundingShortfallNotice order={order} />}
 
       <div className="grid gap-8 lg:grid-cols-12 lg:gap-10">
         <div className="space-y-8 lg:col-span-8">
@@ -80,13 +106,14 @@ export function SwapDetailView({ orderId }: Props) {
         <aside className="lg:col-span-4">
           <div className="lg:sticky lg:top-6 lg:space-y-5">
             <DealCard order={order} />
+            {order.ownerType === "cowshed" && <ShedFundsPanel shedFunds={shedFunds} />}
             {market && <MarketLinkCard market={market} />}
-            <CowOrderCard order={order} walletAddress={address} />
+            <CowOrderCard order={order} />
           </div>
         </aside>
       </div>
 
-      {modalProps && <SafeSignModal {...modalProps} />}
+      {modalProps && <TxSignModal {...modalProps} />}
     </div>
   );
 }

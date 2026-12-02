@@ -12,14 +12,14 @@ const apiError = createApiErrorResponder("api-orders-owner");
  *     tags:
  *       - Orders
  *     summary: Get orders by owner
- *     description: Returns all orders for a specific wallet address
+ *     description: Returns all orders created by a wallet (a Safe, or an EOA trading through its CoW Shed)
  *     parameters:
  *       - name: owner
  *         in: path
  *         required: true
  *         schema:
  *           type: string
- *         description: Wallet address of the order owner
+ *         description: Connected wallet address (Safe or EOA) that created the orders
  *       - name: limit
  *         in: query
  *         schema:
@@ -73,7 +73,7 @@ export async function GET(
     const limitNum = Math.min(parseInt(limit) || 100, 500);
     const offsetNum = Math.max(parseInt(offset) || 0, 0);
 
-    const orders = await orderRepository.getPolyswapOrdersByOwner(owner, limitNum, offsetNum);
+    const orders = await orderRepository.getPolyswapOrdersByAccount(owner, limitNum, offsetNum);
 
     return NextResponse.json({
       success: true,

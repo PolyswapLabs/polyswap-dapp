@@ -1,8 +1,7 @@
 import type { Hash } from "viem";
 import type { SafeMultisigTxResponse, SafeTxStatus } from "@/client/safe/types";
+import { toFailurePhase as toTxFailurePhase } from "@/client/tx";
 
-const PENDING_TX_MAX_AGE_MS = 60 * 60 * 1000;
-const SAFE_TX_HASH_PATTERN = /^0x[0-9a-fA-F]{64}$/;
 /** EIP-5792: the batch was not included onchain and the wallet will not retry it. */
 const CALLS_STATUS_CANCELLED_OFFCHAIN = 400;
 
@@ -10,16 +9,14 @@ export type SafeSignPhase =
   | { phase: "idle" }
   | { phase: "wallet" } // popup open, awaiting user signature
   | { phase: "rejected"; message: string }
+  | { phase: "wrongNetwork" }
   | { phase: "proposed"; safeTxHash: Hash }
   | { phase: "awaitingSignatures"; safeTxHash: Hash; have: number; need: number }
   | { phase: "awaitingExecution"; safeTxHash: Hash }
   | { phase: "success"; safeTxHash: Hash; onChainHash: Hash }
   | { phase: "reverted"; safeTxHash: Hash; onChainHash: Hash }
-  | { phase: "error"; message: string };
-
-export type SafeTxKind = "5792" | "safetx";
-
-export type PendingSafeTx = { safeTxHash: Hash; kind: SafeTxKind; ts: number };
+  | { phase: "error"; message: string }
+  | { phase: "stalled"; signatures?: { have: number; need: number } };
 
 type CallsStatus = {
   status: "pending" | "success" | "failure" | undefined;
@@ -32,49 +29,10 @@ type MultisigTxProgress = Pick<
   "isExecuted" | "isSuccessful" | "transactionHash" | "confirmations" | "confirmationsRequired"
 >;
 
+type SafeTxCall = Pick<SafeMultisigTxResponse, "to" | "value" | "data" | "operation">;
+
 export function toFailurePhase(err: unknown): SafeSignPhase {
-  const { code, message } = err as { code?: unknown; message?: string };
-  if (code === 4001 || code === "ACTION_REJECTED") {
-    return { phase: "rejected", message: "You rejected the request in Safe" };
-  }
-  return { phase: "error", message: message ?? "Unknown error" };
-}
-
-function parsePendingSafeTx(raw: string): PendingSafeTx | null {
-  try {
-    const parsed = JSON.parse(raw) as PendingSafeTx;
-    const isValid =
-      typeof parsed.safeTxHash === "string" &&
-      SAFE_TX_HASH_PATTERN.test(parsed.safeTxHash) &&
-      typeof parsed.ts === "number" &&
-      (parsed.kind === "5792" || parsed.kind === "safetx");
-    return isValid ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Returns the in-flight tx stored under `storageKey`, discarding it if it is
- * malformed, older than an hour, or was sent through another path: a capability
- * change means its id format no longer matches what useSafeTransaction expects.
- */
-export function readPendingSafeTx(
-  storageKey: string,
-  expectedKind: SafeTxKind
-): PendingSafeTx | null {
-  const raw = localStorage.getItem(storageKey);
-  if (!raw) return null;
-  const pending = parsePendingSafeTx(raw);
-  if (
-    pending &&
-    Date.now() - pending.ts <= PENDING_TX_MAX_AGE_MS &&
-    pending.kind === expectedKind
-  ) {
-    return pending;
-  }
-  localStorage.removeItem(storageKey);
-  return null;
+  return toTxFailurePhase(err, "You rejected the request in Safe");
 }
 
 /**
@@ -107,11 +65,9 @@ export function callsStatusToSafeTxStatus(callsStatus: CallsStatus): SafeTxStatu
  * Returns null while the service reports an execution whose outcome it has not
  * indexed yet.
  *
- * A pending tx is deliberately never reported as replaced: Safe-via-WC may
- * rebuild the SafeTx before execution, which changes the hash the service
- * indexes, so a nonce comparison would flag the user's own executed tx. The
- * ExecutionSuccess / ExecutionFailure watcher is the authoritative terminal
- * source.
+ * A pending tx is never reported as replaced from a nonce comparison alone:
+ * Safe-via-WC may rebuild the SafeTx before execution, which changes the hash
+ * the service indexes. `outcomeAtUsedNonce` compares the calls instead.
  */
 export function multisigTxToSafeTxStatus(tx: MultisigTxProgress): SafeTxStatus | null {
   if (tx.isExecuted) {
@@ -121,6 +77,25 @@ export function multisigTxToSafeTxStatus(tx: MultisigTxProgress): SafeTxStatus |
   const have = (tx.confirmations ?? []).length;
   const need = tx.confirmationsRequired;
   return have >= need ? { kind: "awaitingExecution" } : { kind: "awaitingSignatures", have, need };
+}
+
+/**
+ * Outcome of a proposal whose nonce the Safe has already used without executing it under the
+ * proposal's own hash. Safe-via-WC can rebuild a SafeTx before executing it (new hash, same
+ * calls), so a transaction executed at that nonce with the same calls means the proposal ran;
+ * different calls mean it was rejected or replaced. Null while the service hasn't indexed it.
+ */
+export function outcomeAtUsedNonce(
+  proposal: SafeTxCall,
+  executed: (SafeTxCall & MultisigTxProgress) | null
+): SafeTxStatus | null {
+  if (!executed) return null;
+  const sameCalls =
+    executed.to.toLowerCase() === proposal.to.toLowerCase() &&
+    BigInt(executed.value) === BigInt(proposal.value) &&
+    (executed.data ?? "0x").toLowerCase() === (proposal.data ?? "0x").toLowerCase() &&
+    executed.operation === proposal.operation;
+  return sameCalls ? multisigTxToSafeTxStatus(executed) : { kind: "replaced" };
 }
 
 export type TrackedSafeTxStatus = { hash: Hash; status: SafeTxStatus };

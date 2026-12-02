@@ -7,6 +7,7 @@ import { createLogger } from "@/backend/logger";
 import { getAcceptedPolyswapHandlers } from "@/backend/polymarket/config";
 import { getPublicClient } from "@/backend/rpc/clients";
 import { orderRepository } from "@/backend/db/orderRepository";
+import { ownershipOfOnChainOrder } from "@/backend/orders/orderOwnership";
 import { storeOrderUid } from "@/backend/services/orderUidCalculationService";
 import { activateSentinel } from "@/backend/services/polymarketSentinelService";
 import { calculateOrderHash, decodeStaticInput } from "@/backend/utils/conditionalOrderCodec";
@@ -59,10 +60,7 @@ function isOwnHandler(handler: string, ownHandlers: ReadonlySet<string>): boolea
   return false;
 }
 
-async function waitForSafeAuthorization(
-  client: PublicClient,
-  transactionHash: Hex
-): Promise<boolean> {
+async function waitForAuthorization(client: PublicClient, transactionHash: Hex): Promise<boolean> {
   try {
     const receipt = await client.waitForTransactionReceipt({
       hash: transactionHash,
@@ -70,10 +68,10 @@ async function waitForSafeAuthorization(
       timeout: 5 * 60 * 1000,
     });
     if (receipt.status === "success") return true;
-    log.warn(`Safe authorization tx ${transactionHash} reverted; skipping`);
+    log.warn(`authorization tx ${transactionHash} reverted; skipping`);
     return false;
   } catch (error) {
-    log.error(`Safe authorization tx ${transactionHash} was not confirmed:`, error);
+    log.error(`authorization tx ${transactionHash} was not confirmed:`, error);
     return false;
   }
 }
@@ -84,7 +82,10 @@ async function persistLiveOrder(
 ): Promise<PersistedOrder | null> {
   try {
     const persisted = await orderRepository.upsertLiveOrderFromEvent({
-      owner: order.owner,
+      ownership: ownershipOfOnChainOrder(order.owner, order.data.receiver as Address, {
+        handler: order.params.handler as Address,
+        salt: order.params.salt as Hex,
+      }),
       orderHash: order.orderHash,
       handler: order.params.handler,
       salt: order.params.salt,
@@ -178,7 +179,7 @@ async function processConditionalOrderCreated(
   );
 
   const client = getPublicClient();
-  if (!(await waitForSafeAuthorization(client, eventLog.transactionHash))) return;
+  if (!(await waitForAuthorization(client, eventLog.transactionHash))) return;
 
   const persisted = await persistLiveOrder(order, eventLog);
   if (!persisted) return;

@@ -1,9 +1,11 @@
+import { randomBytes } from "node:crypto";
 import { getPolyswapHandlerAddress, type TradingContext } from "../polymarket/config";
 import {
-  encodeAbiParameters,
+  bytesToHex,
   encodeFunctionData,
+  erc20Abi,
   getAddress,
-  keccak256,
+  maxUint256,
   zeroHash,
   type Address,
   type Hex,
@@ -80,25 +82,19 @@ export function encodePolyswapOrderData(orderData: PolyswapOrderData): string {
   });
 }
 
+/** Random salt keeping otherwise identical conditional orders (and poller schedules) distinct. */
+export function newOrderSalt(): Hex {
+  return bytesToHex(randomBytes(32));
+}
+
 export function createConditionalOrderParams(
   orderData: PolyswapOrderData,
   options: TradingContext & { salt?: string }
 ): ConditionalOrderParams {
-  const orderSalt =
-    options.salt ??
-    keccak256(
-      encodeAbiParameters(
-        [{ type: "string" }, { type: "uint256" }],
-        ["Polyswap", BigInt(Date.now())]
-      )
-    );
-
-  const staticInput = encodePolyswapOrderData(orderData);
-
   return {
     handler: getPolyswapHandlerAddress(options),
-    salt: orderSalt,
-    staticInput,
+    salt: options.salt ?? newOrderSalt(),
+    staticInput: encodePolyswapOrderData(orderData),
   };
 }
 
@@ -107,11 +103,19 @@ export function encodeCreateWithContextCallData(
   valueFactory: Address = VALUE_FACTORY_ADDRESS,
   data: Hex = "0x",
   dispatch: boolean = true
-): string {
+): Hex {
   return encodeFunctionData({
     abi: composableCowAbi,
     functionName: "createWithContext",
     args: [params, valueFactory, data, dispatch],
+  });
+}
+
+export function encodeApproveMaxCalldata(spender: Address): Hex {
+  return encodeFunctionData({
+    abi: erc20Abi,
+    functionName: "approve",
+    args: [spender, maxUint256],
   });
 }
 

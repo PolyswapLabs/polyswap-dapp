@@ -43,6 +43,17 @@ Funds stay in your Safe until the condition is met. If it never is, the order ex
 
 You can cancel a live order at any time. The Safe calls `ComposableCoW.remove()`, and the order can no longer trade.
 
+### Regular wallets (EOA)
+
+Regular wallets such as MetaMask, Rabby or a WalletConnect mobile wallet can create orders too. The design is the one CoW Swap uses for TWAP orders from EOAs (`src/shared/cowShed.ts`):
+
+- The order is owned by the wallet's **CoW Shed**, a deterministic proxy (`COWShedFactory.proxyOf(wallet)`) that answers the order's EIP-1271 check through ComposableCoW. The watch tower handles it like any other conditional order. Bought tokens go straight to the wallet.
+- The **sell tokens stay in the wallet**. The wallet approves the `ComposableCowPoller` once, and the order's AppData carries a `pollFunds` pre-hook that pulls exactly the sell amount into the shed at settlement.
+- One setup transaction registers the funding schedule, approves the VaultRelayer from the shed and creates the order. The first one goes through the factory, which also deploys the shed.
+- Cancelling removes the order from the shed. If the poller had already pulled the funds, the same transaction returns them to the wallet.
+
+The backend tells Safes and EOAs apart on-chain (`src/backend/rpc/accountKind.ts`) and rejects any other smart account.
+
 ```mermaid
 sequenceDiagram
   actor User
@@ -68,8 +79,8 @@ sequenceDiagram
 
 | Part         | What it does                                                                                                                                                                                                                 |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Web app**  | Next.js 15 / React 19. Market browser, order creation, dashboard. Wallets: Safe App and WalletConnect (Safe accounts only).                                                                                                  |
-| **API**      | Next.js routes under `/api`. Markets, order creation (places the trigger order, returns the Safe transactions), order lookup and cancellation.                                                                               |
+| **Web app**  | Next.js 15 / React 19. Market browser, order creation, dashboard. Wallets: Safe App and WalletConnect, plus browser and WalletConnect EOAs when enabled.                                                                     |
+| **API**      | Next.js routes under `/api`. Markets, order creation (places the trigger order, returns the wallet's transactions), order lookup and cancellation.                                                                           |
 | **Listener** | Long-running Node process. Indexes order creation, trade and invalidation events, checks live orders every minute (fillable, expired, removed), sells the shares bought by trigger orders and syncs markets from Polymarket. |
 | **Database** | PostgreSQL ([Nile](https://www.thenile.dev/)) through Prisma: markets, orders, trigger orders (`polymarket_sentinels`), sold positions, listener cursor.                                                                     |
 

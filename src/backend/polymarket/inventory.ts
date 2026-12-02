@@ -1,5 +1,6 @@
 import { erc1155Abi, formatUnits, parseAbiItem, type Address, type PublicClient } from "viem";
 import { PROTOCOL_VERSIONS, type ProtocolVersion } from "@/shared/polymarket/protocol";
+import { readPositiveInt } from "@/backend/utils/env";
 import { getTradingConfig } from "./config";
 import { PolymarketDataClient, type PolymarketPosition } from "./data";
 
@@ -19,6 +20,8 @@ interface InventoryReadOptions {
 }
 
 const DEFAULT_LOOKBACK_BLOCKS = 2000n;
+const DEFAULT_LOG_BATCH_SIZE = 100;
+const TRANSFER_SCAN_OVERLAP_BLOCKS = 3n;
 /** Bounds RPC concurrency for large portfolios. */
 const BALANCE_READ_CONCURRENCY = 10;
 
@@ -39,8 +42,19 @@ export function inventoryKey(protocol: ProtocolVersion, assetId: string): string
   return `${protocol}:${assetId}`;
 }
 
+interface TransferScan {
+  fromBlock: bigint;
+  throughBlock: bigint;
+  lastReceivedAt: Map<string, bigint>;
+}
+
+type TransferReceipt = { id: bigint; block: bigint };
+
 /** Read-only inventory shared by the seller and diagnostics; ledger balances are authoritative. */
 export class PolymarketInventory {
+  private lastDiscoveredPositions: Pick<PolymarketPosition, "assetId" | "redeemable">[] = [];
+  private readonly transferScans = new Map<string, TransferScan>();
+
   constructor(
     private readonly client: PublicClient,
     private readonly owner: Address,
@@ -58,10 +72,22 @@ export class PolymarketInventory {
 
   async read(options: InventoryReadOptions = {}): Promise<InventoryPosition[]> {
     const positions = await this.fetchApiPositions(options.onApiError);
-    const metadata = new Map(positions.map((position) => [position.assetId, position]));
+    // An API outage can outlast the transfer scan's lookback. Keep known IDs, and use
+    // only current API metadata for pricing so the fallback uses the live order book.
+    if (positions !== null) {
+      this.lastDiscoveredPositions = positions.map(({ assetId, redeemable }) => ({
+        assetId,
+        redeemable,
+      }));
+    }
+    const metadata = new Map(positions?.map((position) => [position.assetId, position]));
+    const knownPositions = this.lastDiscoveredPositions;
+    const knownAssetIds = knownPositions.map((position) => position.assetId);
     const skipped = new Set(
       options.skipRedeemable
-        ? positions.filter((position) => position.redeemable).map((position) => position.assetId)
+        ? knownPositions
+            .filter((position) => position.redeemable)
+            .map((position) => position.assetId)
         : []
     );
     const currentBlock = await this.client.getBlockNumber().catch((error: unknown) => {
@@ -83,7 +109,7 @@ export class PolymarketInventory {
               );
         // API IDs are checked in both ledgers; a market's current version cannot
         // identify the ledger of an existing holding after a position migration.
-        const assets = [...new Set([...metadata.keys(), ...received])].filter(
+        const assets = [...new Set([...knownAssetIds, ...received])].filter(
           (assetId) => !skipped.has(assetId)
         );
         const held = await this.readNonZeroBalances(assets, protocolVersion);
@@ -98,13 +124,13 @@ export class PolymarketInventory {
 
   private async fetchApiPositions(
     onApiError: InventoryReadOptions["onApiError"]
-  ): Promise<PolymarketPosition[]> {
+  ): Promise<PolymarketPosition[] | null> {
     try {
       return await this.data.fetchPositions(this.owner);
     } catch (error) {
       if (!onApiError) throw error;
       onApiError(error);
-      return [];
+      return null;
     }
   }
 
@@ -118,27 +144,73 @@ export class PolymarketInventory {
     toBlock: bigint,
     onError: (error: unknown) => void
   ): Promise<string[]> {
-    const range = { address: ledger, args: { to: this.owner }, fromBlock, toBlock };
-    const [single, batch] = await Promise.allSettled([
-      this.client.getLogs({ ...range, event: TRANSFER_SINGLE }),
-      this.client.getLogs({ ...range, event: TRANSFER_BATCH }),
+    const filter = { address: ledger, args: { to: this.owner } };
+    const results = await Promise.all([
+      this.scanTransferWindows(`${ledger}:single`, fromBlock, toBlock, onError, async (range) => {
+        const logs = await this.client.getLogs({ ...filter, ...range, event: TRANSFER_SINGLE });
+        return logs.flatMap((log) =>
+          typeof log.args.id === "bigint" ? [{ id: log.args.id, block: log.blockNumber }] : []
+        );
+      }),
+      this.scanTransferWindows(`${ledger}:batch`, fromBlock, toBlock, onError, async (range) => {
+        const logs = await this.client.getLogs({ ...filter, ...range, event: TRANSFER_BATCH });
+        return logs.flatMap((log) =>
+          (log.args.ids ?? []).map((id) => ({ id, block: log.blockNumber }))
+        );
+      }),
     ]);
-    const ids: string[] = [];
-    if (single.status === "fulfilled") {
-      for (const log of single.value) {
-        if (typeof log.args.id === "bigint") ids.push(log.args.id.toString());
+    return results.flat();
+  }
+
+  private async scanTransferWindows(
+    key: string,
+    fromBlock: bigint,
+    toBlock: bigint,
+    onError: (error: unknown) => void,
+    readWindow: (range: { fromBlock: bigint; toBlock: bigint }) => Promise<TransferReceipt[]>
+  ): Promise<string[]> {
+    const previous = this.transferScans.get(key);
+    const cached =
+      previous && fromBlock >= previous.fromBlock && toBlock >= previous.throughBlock
+        ? previous
+        : undefined;
+    const lastReceivedAt = new Map(
+      [...(cached?.lastReceivedAt ?? [])].filter(([, block]) => block >= fromBlock)
+    );
+    let throughBlock = cached?.throughBlock ?? fromBlock - 1n;
+    const batchSize = BigInt(readPositiveInt("BATCH_SIZE", DEFAULT_LOG_BATCH_SIZE));
+
+    // Revisit the latest scanned blocks when the head moves, so recent replacements
+    // on Polygon can be discovered. An unchanged head needs no repeat requests.
+    if (throughBlock < toBlock) {
+      const overlapStart = throughBlock + 1n - TRANSFER_SCAN_OVERLAP_BLOCKS;
+      let start = overlapStart > fromBlock ? overlapStart : fromBlock;
+      while (start <= toBlock) {
+        const batchEnd = start + batchSize - 1n;
+        const end = batchEnd < toBlock ? batchEnd : toBlock;
+        try {
+          for (const { id, block } of await readWindow({ fromBlock: start, toBlock: end })) {
+            const assetId = id.toString();
+            const prior = lastReceivedAt.get(assetId);
+            if (prior === undefined || block > prior) lastReceivedAt.set(assetId, block);
+          }
+        } catch (error) {
+          // Keep the successful windows and retry this gap on the next pass.
+          onError(error);
+          break;
+        }
+        if (end > throughBlock) throughBlock = end;
+        start = end + 1n;
       }
-    } else {
-      onError(single.reason);
     }
-    if (batch.status === "fulfilled") {
-      for (const log of batch.value) {
-        for (const id of log.args.ids ?? []) ids.push(id.toString());
-      }
-    } else {
-      onError(batch.reason);
+
+    if (
+      this.transferScans.get(key) === previous &&
+      (!previous || toBlock >= previous.throughBlock)
+    ) {
+      this.transferScans.set(key, { fromBlock, throughBlock, lastReceivedAt });
     }
-    return ids;
+    return [...lastReceivedAt.keys()];
   }
 
   private async readNonZeroBalances(

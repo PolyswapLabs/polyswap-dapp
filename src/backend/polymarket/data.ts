@@ -13,7 +13,10 @@ export interface PolymarketPosition {
 }
 
 export class PositionsRateLimitError extends Error {
-  constructor(readonly retryAt: number) {
+  constructor(
+    readonly retryAt: number,
+    readonly duringCooldown = false
+  ) {
     super(`Positions API rate limited until ${new Date(retryAt).toISOString()}`);
   }
 }
@@ -116,7 +119,7 @@ export class PolymarketDataClient {
 
   private async request(url: URL): Promise<unknown> {
     const now = this.options.now ?? Date.now;
-    if (now() < this.blockedUntil) throw new PositionsRateLimitError(this.blockedUntil);
+    if (now() < this.blockedUntil) throw new PositionsRateLimitError(this.blockedUntil, true);
     for (let attempt = 0; attempt < 3; attempt++) {
       const response = await (this.options.fetch ?? fetch)(url, {
         headers: { accept: "application/json" },
@@ -130,6 +133,7 @@ export class PolymarketDataClient {
       }
       const retryAt = getRetryAt(response.headers.get("retry-after"), now(), 1000 * 2 ** attempt);
       this.blockedUntil = Math.max(this.blockedUntil, retryAt);
+      await response.body?.cancel().catch(() => undefined);
       if (attempt === 2 || retryAt - now() > 10_000) {
         this.blockedUntil = Math.max(this.blockedUntil, now() + 60_000);
         throw new PositionsRateLimitError(this.blockedUntil);
