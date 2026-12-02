@@ -19,7 +19,7 @@ import {
 import {
   NO_LONGER_TRACKED,
   TRACKING_WINDOW_MS,
-  assertSigner,
+  assertPolygonSigner,
   toFailurePhase,
   waitForTransaction,
   type TxCall,
@@ -76,9 +76,9 @@ export function useEoaTxFlow(targetArg: PendingTxTarget, account: Address): TxFl
     return client;
   }, [config]);
 
-  // Read at request time: the user may switch accounts between two steps of the flow.
+  // Read at request time: the user may switch accounts or networks between steps.
   const ensureSigner = useCallback(
-    () => assertSigner(getAccount(config).address, account),
+    () => assertPolygonSigner(getAccount(config), account),
     [config, account]
   );
 

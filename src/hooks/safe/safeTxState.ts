@@ -9,6 +9,7 @@ export type SafeSignPhase =
   | { phase: "idle" }
   | { phase: "wallet" } // popup open, awaiting user signature
   | { phase: "rejected"; message: string }
+  | { phase: "wrongNetwork" }
   | { phase: "proposed"; safeTxHash: Hash }
   | { phase: "awaitingSignatures"; safeTxHash: Hash; have: number; need: number }
   | { phase: "awaitingExecution"; safeTxHash: Hash }

@@ -1,4 +1,6 @@
 import {
+  BaseError,
+  ChainMismatchError,
   TransactionNotFoundError,
   WaitForTransactionReceiptTimeoutError,
   type Address,
@@ -8,6 +10,7 @@ import {
   type ReplacementReason,
   type TransactionReceipt,
 } from "viem";
+import { polygon } from "viem/chains";
 import type { ApiTxCall } from "@/backend/interfaces/PolyswapOrder";
 import { isUserRejection } from "@/utils/errors";
 import { formatAddress } from "@/utils/format";
@@ -42,6 +45,7 @@ export type TxFlowPhase =
   | { phase: "idle" }
   | { phase: "wallet"; step?: TxStep }
   | { phase: "rejected"; message: string }
+  | { phase: "wrongNetwork" }
   | { phase: "proposed"; safeTxHash: Hash }
   | { phase: "awaitingSignatures"; safeTxHash: Hash; have: number; need: number }
   | { phase: "awaitingExecution"; step?: TxStep }
@@ -93,10 +97,27 @@ export function assertSigner(connected: Address | undefined, expected: Address):
   }
 }
 
+class WrongNetworkError extends Error {}
+
+/** Check the connected wallet's chain, which can differ from Wagmi's configured chain. */
+export function assertPolygonSigner(
+  wallet: { address: Address | undefined; chainId: number | undefined },
+  expected: Address
+): void {
+  assertSigner(wallet.address, expected);
+  if (wallet.chainId !== polygon.id) throw new WrongNetworkError();
+}
+
 export function toFailurePhase(
   err: unknown,
   rejectedMessage: string
-): Extract<TxFlowPhase, { phase: "rejected" | "error" }> {
+): Extract<TxFlowPhase, { phase: "rejected" | "error" | "wrongNetwork" }> {
+  if (
+    err instanceof WrongNetworkError ||
+    (err instanceof BaseError && err.walk((cause) => cause instanceof ChainMismatchError))
+  ) {
+    return { phase: "wrongNetwork" };
+  }
   if (isUserRejection(err)) return { phase: "rejected", message: rejectedMessage };
   return {
     phase: "error",

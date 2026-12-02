@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  BaseError,
+  ChainMismatchError,
   TransactionNotFoundError,
   WaitForTransactionReceiptTimeoutError,
   type Address,
@@ -8,7 +10,14 @@ import {
   type ReplacementReason,
   type TransactionReceipt,
 } from "viem";
-import { WrongAccountError, assertSigner, waitForTransaction } from "@/client/tx";
+import { polygon, sepolia } from "viem/chains";
+import {
+  WrongAccountError,
+  assertPolygonSigner,
+  assertSigner,
+  toFailurePhase,
+  waitForTransaction,
+} from "@/client/tx";
 
 const SENT: Hash = `0x${"11".repeat(32)}`;
 const MINED: Hash = `0x${"22".repeat(32)}`;
@@ -116,4 +125,27 @@ test("a wallet request goes out only from the account it was prepared for", () =
     (e) => e instanceof WrongAccountError && /prepared for 0x3333…3333/.test(e.message)
   );
   assert.throws(() => assertSigner(undefined, FROM), WrongAccountError);
+});
+
+test("a Polygon wallet request is blocked on Sepolia and allowed after switching", () => {
+  const wallet = { address: FROM, chainId: sepolia.id };
+  assert.throws(
+    () => assertPolygonSigner(wallet, FROM),
+    (error) => {
+      assert.deepEqual(toFailurePhase(error, "Cancelled"), { phase: "wrongNetwork" });
+      return true;
+    }
+  );
+  assert.doesNotThrow(() => assertPolygonSigner({ ...wallet, chainId: polygon.id }, FROM));
+  assert.throws(
+    () => assertPolygonSigner({ ...wallet, address: undefined }, FROM),
+    WrongAccountError
+  );
+});
+
+test("a nested Viem chain mismatch becomes a recoverable network error", () => {
+  const error = new BaseError("Could not send transaction", {
+    cause: new ChainMismatchError({ chain: polygon, currentChainId: sepolia.id }),
+  });
+  assert.deepEqual(toFailurePhase(error, "Cancelled"), { phase: "wrongNetwork" });
 });

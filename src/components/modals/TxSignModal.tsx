@@ -2,6 +2,8 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Address, Hash } from "viem";
+import { useAccount, useSwitchChain, type Connector } from "wagmi";
+import { polygon } from "wagmi/chains";
 import { Button } from "@/components/primitives/Button";
 import { Modal } from "@/components/primitives/Modal";
 import { Icon } from "@/components/icons";
@@ -9,6 +11,7 @@ import { useEoaTxFlow } from "@/hooks/eoa/useEoaTxFlow";
 import { useSafeSignFlow } from "@/hooks/safe/useSafeSignFlow";
 import { useTxSignModalFlow } from "@/hooks/useTxSignModalFlow";
 import { polygonscanTxUrl } from "@/utils/links";
+import { isUserRejection } from "@/utils/errors";
 import type { PendingTxTarget } from "@/client/pendingTx";
 import type { TxCall, TxFlow, TxFlowPhase, TxStep } from "@/client/tx";
 
@@ -97,6 +100,7 @@ function TxSignModalView({
   flow,
 }: TxSignModalProps & { flow: TxFlow }) {
   const { state, startTransaction, hasPending, forget } = useTxSignModalFlow(flow, calls, open);
+  const { chainId, connector } = useAccount();
   const copy = WALLET_COPY[wallet];
 
   // Hold the latest onConfirmed in a ref so we can fire it exactly once on
@@ -116,6 +120,14 @@ function TxSignModalView({
   const sendTransaction = () => void startTransaction();
 
   const renderStep = () => {
+    const canSign =
+      !hasPending &&
+      (state.phase === "wrongNetwork" ||
+        (calls.length > 0 && (state.phase === "idle" || state.phase in TERMINAL_COPY)));
+    if (canSign && chainId !== undefined && chainId !== polygon.id) {
+      return <SwitchNetworkScreen connector={connector} onClose={onClose} />;
+    }
+
     switch (state.phase) {
       case "idle":
         // A pending transaction is checked on as soon as the modal opens.
@@ -126,6 +138,15 @@ function TxSignModalView({
           <ReviewScreen
             summary={summary}
             body={copy.review}
+            onClose={onClose}
+            onContinue={sendTransaction}
+          />
+        );
+      case "wrongNetwork":
+        return (
+          <ReviewScreen
+            summary={summary}
+            body="Your wallet changed networks. Make sure it’s on Polygon before signing."
             onClose={onClose}
             onContinue={sendTransaction}
           />
@@ -231,20 +252,61 @@ function ScreenActions({
   onClose,
   onContinue,
   continueLabel,
+  continueDisabled,
 }: {
   onClose: () => void;
-  onContinue: () => void;
+  onContinue?: () => void;
   continueLabel: string;
+  continueDisabled?: boolean;
 }) {
   return (
     <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
       <Button variant="ghost" size="md" onClick={onClose}>
         Cancel
       </Button>
-      <Button variant="accent" size="md" onClick={onContinue}>
-        {continueLabel}
-        <Icon.arrowRight size={14} aria-hidden />
-      </Button>
+      {onContinue && (
+        <Button variant="accent" size="md" onClick={onContinue} disabled={continueDisabled}>
+          {continueLabel}
+          <Icon.arrowRight size={14} aria-hidden />
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function SwitchNetworkScreen({
+  connector,
+  onClose,
+}: {
+  connector: Connector | undefined;
+  onClose: () => void;
+}) {
+  const { switchChain, isPending, error } = useSwitchChain();
+  const manualSwitch =
+    connector?.id === "safe"
+      ? "Open PolySwap from a Safe on Polygon."
+      : "Select Polygon in your wallet to continue.";
+  let body = connector?.switchChain ? "Switch your wallet to Polygon to sign." : manualSwitch;
+  if (isPending) body = "Confirm the network switch in your wallet.";
+  if (error) {
+    body = isUserRejection(error)
+      ? "You declined the switch. Try again or select Polygon in your wallet."
+      : `The wallet couldn’t switch networks. ${manualSwitch}`;
+  }
+  return (
+    <div className="space-y-5">
+      <div role="status" className="space-y-1">
+        <p className="font-serif text-2xl">Polygon required</p>
+        <p className="text-sm text-ink-2">{body}</p>
+      </div>
+      <ScreenActions
+        onClose={onClose}
+        onContinue={
+          connector?.switchChain ? () => switchChain({ chainId: polygon.id, connector }) : undefined
+        }
+        continueLabel={isPending ? "Switching…" : "Switch to Polygon"}
+        continueDisabled={isPending}
+      />
     </div>
   );
 }

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useConfig, useSendCalls, useSendTransaction } from "wagmi";
 import { getAccount } from "wagmi/actions";
+import { polygon } from "wagmi/chains";
 import type { Address, Hash } from "viem";
 import { useWalletAccount } from "@/hooks/useWalletAccount";
 import { usePendingTx } from "@/hooks/usePendingTx";
@@ -20,7 +21,7 @@ import {
 import {
   NO_LONGER_TRACKED,
   TRACKING_WINDOW_MS,
-  assertSigner,
+  assertPolygonSigner,
   type TxCall,
   type TxFlow,
 } from "@/client/tx";
@@ -68,11 +69,12 @@ export function useSafeSignFlow(targetArg: PendingTxTarget, safeAddress: Address
 
   const submitSafeCalls = useCallback(
     async (calls: TxCall[]): Promise<{ safeTxHash: Hash; via: "5792" | "safetx" }> => {
-      // Read at request time: the connected wallet may have changed since the calls were built.
-      assertSigner(getAccount(config).address, safeAddress);
+      // Read at request time: the account or network may have changed since review.
+      assertPolygonSigner(getAccount(config), safeAddress);
       if (supports5792) {
         const { id } = await sendCallsAsync({
           account: safeAddress,
+          chainId: polygon.id,
           calls: calls.map(({ to, data, value }) => ({ to, data, value })),
         });
         return { safeTxHash: id as Hash, via: "5792" };
@@ -83,7 +85,13 @@ export function useSafeSignFlow(targetArg: PendingTxTarget, safeAddress: Address
       // DELEGATECALL for the standard MultiSend.
       const single = calls.length === 1 ? calls[0] : undefined;
       const { to, data, value } = single ?? encodeMultiSend(calls);
-      const safeTxHash = await sendTransactionAsync({ account: safeAddress, to, data, value });
+      const safeTxHash = await sendTransactionAsync({
+        account: safeAddress,
+        chainId: polygon.id,
+        to,
+        data,
+        value,
+      });
       return { safeTxHash, via: "safetx" };
     },
     [config, safeAddress, supports5792, sendCallsAsync, sendTransactionAsync]
