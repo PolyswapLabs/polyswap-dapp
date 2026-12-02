@@ -35,7 +35,7 @@ export interface ShedSnapshot {
   balances: Map<string, bigint>;
   /** Funding state of each order, by order id. */
   orders: Map<string, ShedOrderFunding>;
-  /** When the snapshot was read (seconds), to tell expired orders apart. */
+  /** Timestamp of the snapshot's block (seconds), used to check order expiry. */
   at: number;
 }
 
@@ -96,7 +96,12 @@ export function useCowShedFunds(account: Address | undefined, orders: readonly O
     refetchInterval: 30_000,
     queryFn: async (): Promise<ShedSnapshot> => {
       if (!publicClient || !shed) throw new Error("No wallet connected.");
+      // A fill can change both the balance and the reservation in the same block.
+      const { number: blockNumber, timestamp } = await publicClient.getBlock({
+        blockTag: "latest",
+      });
       const balances = await publicClient.multicall({
+        blockNumber,
         allowFailure: false,
         contracts: tokens.map(({ token }) => ({
           address: token,
@@ -107,6 +112,7 @@ export function useCowShedFunds(account: Address | undefined, orders: readonly O
       });
       const onChain = shedOrders.filter((o) => o.orderHash);
       const reads = await publicClient.multicall({
+        blockNumber,
         allowFailure: false,
         contracts: onChain.flatMap((o) => {
           const authorised = {
@@ -152,7 +158,7 @@ export function useCowShedFunds(account: Address | undefined, orders: readonly O
       return {
         balances: new Map(tokens.map(({ token }, j) => [tokenKey(token), balances[j] as bigint])),
         orders: funding,
-        at: Math.floor(Date.now() / 1000),
+        at: Number(timestamp),
       };
     },
   });
