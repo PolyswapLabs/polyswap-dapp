@@ -110,8 +110,14 @@ test("Data API honors Retry-After and shares cooldown across subsequent scans", 
       return new Response("rate limited", { status: 429, headers: { "retry-after": "120" } });
     },
   });
-  await assert.rejects(client.fetchPositions("wallet"), PositionsRateLimitError);
-  await assert.rejects(client.fetchPositions("wallet"), PositionsRateLimitError);
+  await assert.rejects(client.fetchPositions("wallet"), {
+    duringCooldown: false,
+    retryAt: 220_000,
+  });
+  await assert.rejects(client.fetchPositions("wallet"), {
+    duringCooldown: true,
+    retryAt: 220_000,
+  });
   assert.equal(calls, 1);
   now += 121000;
   await assert.rejects(client.fetchPositions("wallet"), PositionsRateLimitError);

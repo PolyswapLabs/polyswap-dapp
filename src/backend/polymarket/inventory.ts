@@ -41,6 +41,8 @@ export function inventoryKey(protocol: ProtocolVersion, assetId: string): string
 
 /** Read-only inventory shared by the seller and diagnostics; ledger balances are authoritative. */
 export class PolymarketInventory {
+  private lastDiscoveredPositions: Pick<PolymarketPosition, "assetId" | "redeemable">[] = [];
+
   constructor(
     private readonly client: PublicClient,
     private readonly owner: Address,
@@ -58,10 +60,22 @@ export class PolymarketInventory {
 
   async read(options: InventoryReadOptions = {}): Promise<InventoryPosition[]> {
     const positions = await this.fetchApiPositions(options.onApiError);
-    const metadata = new Map(positions.map((position) => [position.assetId, position]));
+    // An API outage can outlast the transfer scan's lookback. Keep known IDs, and use
+    // only current API metadata for pricing so the fallback uses the live order book.
+    if (positions !== null) {
+      this.lastDiscoveredPositions = positions.map(({ assetId, redeemable }) => ({
+        assetId,
+        redeemable,
+      }));
+    }
+    const metadata = new Map(positions?.map((position) => [position.assetId, position]));
+    const knownPositions = this.lastDiscoveredPositions;
+    const knownAssetIds = knownPositions.map((position) => position.assetId);
     const skipped = new Set(
       options.skipRedeemable
-        ? positions.filter((position) => position.redeemable).map((position) => position.assetId)
+        ? knownPositions
+            .filter((position) => position.redeemable)
+            .map((position) => position.assetId)
         : []
     );
     const currentBlock = await this.client.getBlockNumber().catch((error: unknown) => {
@@ -83,7 +97,7 @@ export class PolymarketInventory {
               );
         // API IDs are checked in both ledgers; a market's current version cannot
         // identify the ledger of an existing holding after a position migration.
-        const assets = [...new Set([...metadata.keys(), ...received])].filter(
+        const assets = [...new Set([...knownAssetIds, ...received])].filter(
           (assetId) => !skipped.has(assetId)
         );
         const held = await this.readNonZeroBalances(assets, protocolVersion);
@@ -98,13 +112,13 @@ export class PolymarketInventory {
 
   private async fetchApiPositions(
     onApiError: InventoryReadOptions["onApiError"]
-  ): Promise<PolymarketPosition[]> {
+  ): Promise<PolymarketPosition[] | null> {
     try {
       return await this.data.fetchPositions(this.owner);
     } catch (error) {
       if (!onApiError) throw error;
       onApiError(error);
-      return [];
+      return null;
     }
   }
 

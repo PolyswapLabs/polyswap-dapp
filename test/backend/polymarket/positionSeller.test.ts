@@ -88,6 +88,35 @@ test("diagnostics still see redeemable positions by default", async () => {
   assert.deepEqual([...new Set(rows.map((row) => row.assetId))], ["11"]);
 });
 
+test("a rate-limited inventory keeps older holdings without using stale prices", async () => {
+  const { client } = fakeChain([11n, 13n]);
+  let fetches = 0;
+  const data = new PolymarketDataClient({
+    fetch: async () => {
+      fetches++;
+      if (fetches === 1) {
+        return Response.json({
+          data: [apiPosition("11", true), apiPosition("12", false)],
+          pagination: { next_cursor: null },
+        });
+      }
+      return new Response(null, { status: 429, headers: { "retry-after": "120" } });
+    },
+  });
+  const inventory = new PolymarketInventory(client, OWNER, data);
+  const onApiError = () => undefined;
+  const options = { skipRedeemable: true, onApiError };
+  const first = await inventory.read(options);
+  assert.equal(first.find((row) => row.assetId === "12")?.metadata?.currentPrice, 0.5);
+
+  for (let pass = 0; pass < 2; pass++) {
+    const rows = await inventory.read(options);
+    assert.deepEqual([...new Set(rows.map((row) => row.assetId))], ["12", "13"]);
+    assert.ok(rows.every((row) => row.metadata === undefined));
+  }
+  assert.equal(fetches, 2);
+});
+
 const TRADE = parseAbiItem(
   "event Trade(address indexed owner, address sellToken, address buyToken, uint256 sellAmount, uint256 buyAmount, uint256 feeAmount, bytes orderUid)"
 );
@@ -318,6 +347,35 @@ test("a real pass neither reads nor sells a redeemable position", async (t) => {
 
   assert.deepEqual(reads, []);
   assert.equal(post.mock.callCount(), 0);
+});
+
+test("the seller logs a new positions cooldown once without a stack trace", async (t) => {
+  const { client } = fakeChain();
+  const order = PolymarketOrderService.getInstance();
+  t.mock.method(order, "initialize", async () => undefined);
+  t.mock.method(order, "getClient", (() => ({})) as never);
+  const openOrders = t.mock.method(order, "getOpenOrders", async () => []);
+  const warn = t.mock.method(console, "warn", () => undefined);
+  const seller = Seller as unknown as { inventory: unknown };
+  const previous = seller.inventory;
+  const data = new PolymarketDataClient({
+    fetch: async () => new Response(null, { status: 429, headers: { "retry-after": "120" } }),
+  });
+  seller.inventory = new PolymarketInventory(client, OWNER, data);
+  t.after(() => {
+    seller.inventory = previous;
+  });
+
+  await Seller.sellPositions();
+  await Seller.sellPositions();
+
+  assert.equal(openOrders.mock.callCount(), 2);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.match(
+    warn.mock.calls[0]?.arguments[1],
+    /rate limited until .*on-chain position discovery/
+  );
+  assert.equal(warn.mock.calls[0]?.arguments.length, 2);
 });
 
 type StubPosition = { protocolVersion: "v1" | "v2"; currentPrice?: number };
