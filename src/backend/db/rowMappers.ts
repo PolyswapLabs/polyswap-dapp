@@ -44,7 +44,11 @@ export function toMarketRow(m: PrismaMarket): MarketRow {
   };
 }
 
-export function toPolyswapOrderRow(o: PrismaPolyswapOrder): PolyswapOrderRow {
+export function toPolyswapOrderRow(
+  o: PrismaPolyswapOrder & {
+    sentinel?: Pick<PrismaPolymarketSentinel, "filledAt" | "status"> | null;
+  }
+): PolyswapOrderRow {
   return {
     id: o.id,
     order_hash: o.orderHash,
@@ -82,6 +86,8 @@ export function toPolyswapOrderRow(o: PrismaPolyswapOrder): PolyswapOrderRow {
     cow_order_status: (o.cowOrderStatus as CowOrderStatus | null) ?? null,
     filled_at: o.filledAt ?? null,
     gate_opened_at: o.gateOpenedAt ?? null,
+    sentinel_filled_at: o.sentinel?.filledAt ?? null,
+    sentinel_status: (o.sentinel?.status as PolymarketSentinelRow["status"]) ?? null,
     actual_sell_amount: o.actualSellAmount === null ? null : o.actualSellAmount.toString(),
     actual_buy_amount: o.actualBuyAmount === null ? null : o.actualBuyAmount.toString(),
     created_at: o.createdAt,

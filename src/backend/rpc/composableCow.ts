@@ -21,6 +21,19 @@ export async function isSingleOrderAuthed(owner: Address, hash: Hex): Promise<bo
 /** Orders per `eth_call`: keeps each Multicall3 batch far below node gas caps. */
 const TRADEABILITY_BATCH_SIZE = 50;
 
+export async function readOrderAuthorizations(
+  orders: ReadonlyArray<{ owner: Address; orderHash: Hex }>
+): Promise<Array<boolean | undefined>> {
+  const contracts = orders.map(({ owner, orderHash }) => ({
+    address: COMPOSABLE_COW,
+    abi: composableCowAbi as Abi,
+    functionName: "singleOrders",
+    args: [owner, orderHash],
+  }));
+  const results = await getPublicClient().multicall({ contracts, allowFailure: true });
+  return results.map(({ result }) => (typeof result === "boolean" ? result : undefined));
+}
+
 /** `failure` carries the same error `readContract` would throw for that order alone. */
 export type TradeabilityResult = { status: "success" } | { status: "failure"; error: unknown };
 

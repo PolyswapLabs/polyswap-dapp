@@ -54,6 +54,7 @@ export interface OrderViewModel {
    * (gate open, fill not in yet).
    */
   gateOpenedAt: Date | null;
+  triggerMatchedAt: Date | null;
   /** Real sell amount as filled on-chain, in human units (sellToken decimals). Null until filled. */
   actualSellAmount: number | null;
   /** Real buy amount as filled on-chain, in human units (buyToken decimals). Null until filled. */
@@ -157,6 +158,7 @@ export function toOrderView(o: PublicPolyswapOrder, tokenMap: Map<string, Token>
         : null,
     filledAt: o.filled_at ? new Date(o.filled_at) : null,
     gateOpenedAt: o.gate_opened_at ? new Date(o.gate_opened_at) : null,
+    triggerMatchedAt: o.trigger_matched_at ? new Date(o.trigger_matched_at) : null,
     actualSellAmount:
       o.actual_sell_amount != null ? toTokenUnits(o.actual_sell_amount, sellDecimals) : null,
     actualBuyAmount:

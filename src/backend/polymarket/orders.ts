@@ -139,7 +139,6 @@ export function hasReachedFillGate(
   status: { filled: boolean; remaining: bigint },
   makerAmount: bigint
 ): boolean {
-  if (makerAmount <= 0n) throw new Error("Invalid maker amount");
   const consumed =
     status.remaining === 0n
       ? status.filled
@@ -148,5 +147,10 @@ export function hasReachedFillGate(
       : makerAmount > status.remaining
         ? makerAmount - status.remaining
         : 0n;
+  return hasConsumedFillGate(consumed, makerAmount);
+}
+
+export function hasConsumedFillGate(consumed: bigint, makerAmount: bigint): boolean {
+  if (makerAmount <= 0n) throw new Error("Invalid maker amount");
   return consumed * 10_000n >= makerAmount * 1_000n;
 }

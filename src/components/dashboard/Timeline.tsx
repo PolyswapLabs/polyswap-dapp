@@ -25,7 +25,8 @@ function buildSteps(order: OrderViewModel): Step[] {
   const isFilled = order.status === "done";
   const isCancelled = order.status === "cancelled";
   const isExpired = order.status === "expired";
-  const triggerHit = order.gateOpenedAt !== null || isFilled;
+  const triggerTime = order.triggerMatchedAt;
+  const triggerHit = triggerTime !== null || order.gateOpenedAt !== null || isFilled;
 
   const steps: Step[] = [
     {
@@ -37,14 +38,13 @@ function buildSteps(order: OrderViewModel): Step[] {
     {
       Icon: Icon.timer,
       label: "Watching the odds",
-      caption:
-        triggerHit && order.gateOpenedAt
-          ? formatDuration(order.gateOpenedAt.getTime() - order.startTime.getTime())
+      caption: triggerTime
+        ? formatDuration(triggerTime.getTime() - order.startTime.getTime(), true)
+        : triggerHit
+          ? "completed · duration unavailable"
           : isWaiting
             ? "in progress"
-            : isFilled
-              ? "completed · duration unavailable"
-              : "stopped",
+            : "stopped",
       state: isWaiting && !triggerHit ? "current" : "past",
     },
   ];
@@ -68,8 +68,8 @@ function buildSteps(order: OrderViewModel): Step[] {
       Icon: Icon.zap,
       label: triggerHit ? "Trigger hit" : "Trigger not hit yet",
       caption: triggerHit
-        ? order.gateOpenedAt
-          ? formatDateTime(order.gateOpenedAt)
+        ? triggerTime
+          ? formatDateTime(triggerTime, true)
           : "Trigger confirmed · time unavailable"
         : `when ${order.side} drops to ${formatPercent(order.threshold)}`,
       state: triggerHit ? "past" : "future",
@@ -79,7 +79,7 @@ function buildSteps(order: OrderViewModel): Step[] {
       label: isFilled ? "Tokens are in your wallet" : "Tokens land in your wallet",
       caption: isFilled
         ? order.filledAt
-          ? formatDateTime(order.filledAt)
+          ? formatDateTime(order.filledAt, true)
           : "Settlement confirmed · time unavailable"
         : triggerHit
           ? "Settlement pending"

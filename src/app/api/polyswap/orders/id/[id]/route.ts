@@ -60,7 +60,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
 
     return NextResponse.json({
       success: true,
-      data: toPublicPolyswapOrder(order),
+      data: await toPublicPolyswapOrder(order),
       message: "Order retrieved successfully",
     });
   } catch (error) {

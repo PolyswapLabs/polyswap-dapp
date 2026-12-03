@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { verifyDatabaseConnection } from "@/backend/db/prisma";
+import { listenerCursor } from "@/backend/db/listenerCursor";
 import { assertRequiredEnv, readIntervals, readMode, type Mode } from "@/backend/listener/config";
 import { buildServices } from "@/backend/listener/services";
 import { backfillOrderUids } from "@/backend/listener/startup/backfillOrderUids";
@@ -28,6 +29,7 @@ async function main(): Promise<void> {
   const eventOptions = { allowTrading: mode === "all" };
 
   await verifyDatabaseConnection();
+  const triggerSyncStart = mode === "all" ? await listenerCursor.initializeTriggerSync() : null;
   log.info(`log level ${getActiveLogLevel()}`);
   log.info("database connection verified");
 
@@ -38,7 +40,7 @@ async function main(): Promise<void> {
     await backfillOrderUids();
   }
 
-  const services = buildServices(mode, readIntervals(), eventOptions);
+  const services = buildServices(mode, readIntervals(), eventOptions, triggerSyncStart);
   for (const service of services) await service.start();
 
   const shutdown = (signal: string): void => {

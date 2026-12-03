@@ -5,7 +5,12 @@ import { computePortfolioMetrics, describeTriggerDistance } from "@/client/order
 import { DAY_MS } from "@/utils/time";
 
 const NOW = Date.UTC(2026, 5, 15);
-const live = { phase: "live", gateOpenedAt: null, threshold: 0.4 } as const;
+const live = {
+  phase: "live",
+  gateOpenedAt: null,
+  triggerMatchedAt: null,
+  threshold: 0.4,
+} as const;
 
 test("describeTriggerDistance prefers a fill over everything else", () => {
   assert.equal(
@@ -17,6 +22,10 @@ test("describeTriggerDistance prefers a fill over everything else", () => {
 test("describeTriggerDistance reports an opened gate before the live odds", () => {
   assert.equal(
     describeTriggerDistance({ ...live, gateOpenedAt: new Date(NOW) }, 0.9),
+    "Trigger fired"
+  );
+  assert.equal(
+    describeTriggerDistance({ ...live, triggerMatchedAt: new Date(NOW) }, 0.9),
     "Trigger fired"
   );
 });

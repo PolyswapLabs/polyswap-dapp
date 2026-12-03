@@ -1,14 +1,17 @@
+import { isHash, parseEventLogs } from "viem";
 import type { PolyswapOrderRow } from "@/backend/interfaces/PolyswapOrder";
+import { TRADE_EVENT } from "@/backend/listener/events";
+import { handleTrade } from "@/backend/listener/handlers/trade";
 import { createLogger } from "@/backend/logger";
 import { getPublicClient } from "@/backend/rpc/clients";
 import { DEFAULT_API_BASE } from "@/backend/services/cowAppDataService";
 import { orderRepository } from "@/backend/db/orderRepository";
 import { storeDbOrderUid } from "@/backend/services/orderUidCalculationService";
+import { GPV2_SETTLEMENT } from "@/shared/contracts";
 
 const log = createLogger("order-health");
 
 const ORDER_STATUS_BY_COW_STATUS = new Map<string, PolyswapOrderRow["status"]>([
-  ["fulfilled", "filled"],
   ["expired", "expired"],
   ["cancelled", "canceled"],
 ]);
@@ -37,7 +40,9 @@ async function fetchCowOrderStatus(
 ): Promise<string | null> {
   let res: Response;
   try {
-    res = await fetch(`${DEFAULT_API_BASE}/api/v1/orders/${orderUid}`);
+    res = await fetch(`${DEFAULT_API_BASE}/api/v1/orders/${orderUid}`, {
+      signal: AbortSignal.timeout(10_000),
+    });
   } catch (err) {
     log.warn(`cow.fi fetch failed for order ${order.id}`, err);
     return null;
@@ -54,6 +59,30 @@ async function fetchCowOrderStatus(
   return typeof status === "string" ? status : null;
 }
 
+/** Use the same settlement path if the orderbook saw a Trade the WebSocket missed. */
+async function recoverCowTrade(orderUid: string): Promise<void> {
+  const res = await fetch(`${DEFAULT_API_BASE}/api/v1/trades?orderUid=${orderUid}`, {
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) return;
+  const trades: unknown = await res.json();
+  if (!Array.isArray(trades)) return;
+  const client = getPublicClient();
+  for (const trade of trades) {
+    const hash: unknown = trade?.txHash;
+    if (typeof hash !== "string" || !isHash(hash)) continue;
+    const receipt = await client.getTransactionReceipt({ hash });
+    const logs = parseEventLogs({
+      abi: [TRADE_EVENT],
+      logs: receipt.logs.filter(
+        ({ address }) => address.toLowerCase() === GPV2_SETTLEMENT.toLowerCase()
+      ),
+    });
+    const match = logs.find(({ args }) => args.orderUid.toLowerCase() === orderUid.toLowerCase());
+    if (match && (await handleTrade(match))) return;
+  }
+}
+
 // Sync the CoW orderbook status onto our row (fill/expiry/cancel), recovering the UID if missing.
 export async function syncCowOrderStatus(order: PolyswapOrderRow): Promise<void> {
   const orderUid = await ensureOrderUid(order);
@@ -64,6 +93,10 @@ export async function syncCowOrderStatus(order: PolyswapOrderRow): Promise<void>
 
   await orderRepository.setCowOrderStatus(order.id, cowStatus);
 
+  if (cowStatus === "fulfilled") {
+    await recoverCowTrade(orderUid);
+    return;
+  }
   const orderStatus = ORDER_STATUS_BY_COW_STATUS.get(cowStatus);
-  if (orderStatus) await orderRepository.updateOrderStatusById(order.id, orderStatus);
+  if (orderStatus) await orderRepository.updateLiveOrderStatus(order.id, orderStatus);
 }

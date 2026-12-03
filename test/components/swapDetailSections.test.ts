@@ -4,6 +4,7 @@ import * as React from "react";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { RetryNote, SwapHeader } from "@/components/dashboard/SwapDetailSections";
+import { Timeline } from "@/components/dashboard/Timeline";
 import type { OrderViewModel } from "@/hooks/orders/orderMapper";
 import type { DraftSigningState } from "@/hooks/useCancelSwap";
 
@@ -41,9 +42,29 @@ const draftOrder: OrderViewModel = {
   lastErrorRetryAt: null,
   filledAt: null,
   gateOpenedAt: null,
+  triggerMatchedAt: null,
   actualSellAmount: null,
   actualBuyAmount: null,
 };
+
+test("the timeline measures the wait from the Polymarket match, with second precision", () => {
+  const html = renderToStaticMarkup(
+    createElement(Timeline, {
+      order: {
+        ...draftOrder,
+        phase: "filled",
+        status: "done",
+        startTime: new Date(0),
+        gateOpenedAt: new Date(9_000),
+        triggerMatchedAt: new Date(3_665_000),
+        filledAt: new Date(3_680_000),
+      },
+    })
+  );
+  assert.match(html, /1h 1m 5s/);
+  assert.match(html, /:\d{2}:05/);
+  assert.doesNotMatch(html, /unavailable/);
+});
 
 const swapHeader = (
   draftSigning: DraftSigningState | null,

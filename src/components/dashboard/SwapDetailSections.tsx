@@ -219,7 +219,7 @@ function cowOrderCaption(order: OrderViewModel): string {
   if (order.phase === "filled") {
     return "Includes the actual fill price and the on-chain settlement.";
   }
-  return order.gateOpenedAt
+  return order.triggerMatchedAt || order.gateOpenedAt
     ? "Trigger fired — waiting on the swap to settle."
     : "Will appear here once the trigger fires and the swap settles.";
 }

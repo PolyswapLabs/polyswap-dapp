@@ -138,6 +138,7 @@ const tradeLog = {
   ]),
   transactionHash: `0x${"ab".repeat(32)}`,
   blockNumber: 1n,
+  blockTimestamp: 123n,
   logIndex: 0,
 } as unknown as Log;
 
@@ -164,6 +165,10 @@ test("my own CoW trade is recorded and then starts a sell", async (t) => {
   await handleLiveTrade(tradeLog, sell);
 
   assert.equal(update.mock.callCount(), 1);
+  assert.equal(
+    update.mock.calls[0]?.arguments[2]?.filledAt?.toISOString(),
+    "1970-01-01T00:02:03.000Z"
+  );
   assert.equal(sell.mock.callCount(), 1);
 });
 

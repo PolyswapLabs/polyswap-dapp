@@ -9,6 +9,8 @@ import type {
   SoldPositionInput,
 } from "@/backend/interfaces/PolyswapOrder";
 
+const sentinelStatus = { sentinel: { select: { filledAt: true, status: true } } } as const;
+
 function ownershipColumns(o: OrderOwnership) {
   return {
     owner: o.owner.toLowerCase(),
@@ -204,6 +206,7 @@ export const orderRepository = {
   ): Promise<PolyswapOrderRow[]> {
     const rows = await prisma.polyswapOrder.findMany({
       where: { account: account.toLowerCase() },
+      include: sentinelStatus,
       orderBy: { createdAt: "desc" },
       take: limit,
       skip: offset,
@@ -212,12 +215,15 @@ export const orderRepository = {
   },
 
   async getPolyswapOrderByHash(orderHash: string): Promise<PolyswapOrderRow | null> {
-    const row = await prisma.polyswapOrder.findUnique({ where: { orderHash } });
+    const row = await prisma.polyswapOrder.findUnique({
+      where: { orderHash },
+      include: sentinelStatus,
+    });
     return row ? toPolyswapOrderRow(row) : null;
   },
 
   async getPolyswapOrderById(id: number): Promise<PolyswapOrderRow | null> {
-    const row = await prisma.polyswapOrder.findUnique({ where: { id } });
+    const row = await prisma.polyswapOrder.findUnique({ where: { id }, include: sentinelStatus });
     return row ? toPolyswapOrderRow(row) : null;
   },
 
@@ -229,6 +235,7 @@ export const orderRepository = {
   ): Promise<PolyswapOrderRow[]> {
     const rows = await prisma.polyswapOrder.findMany({
       where: { blockNumber: { gte: BigInt(fromBlock), lte: BigInt(toBlock) } },
+      include: sentinelStatus,
       orderBy: [{ blockNumber: "asc" }, { logIndex: "asc" }],
       take: limit,
       skip: offset,
@@ -283,25 +290,12 @@ export const orderRepository = {
     reason: string,
     retryAt: number | null
   ): Promise<void> {
-    await prisma.polyswapOrder.update({
-      where: { id },
+    await prisma.polyswapOrder.updateMany({
+      where: { id, status: "live" },
       data: {
         lastErrorName: errorName,
         lastErrorReason: reason,
         lastErrorRetryAt: retryAt === null ? null : BigInt(retryAt),
-        lastCheckedAt: new Date(),
-        updatedAt: new Date(),
-      },
-    });
-  },
-
-  async clearOrderError(id: number): Promise<void> {
-    await prisma.polyswapOrder.update({
-      where: { id },
-      data: {
-        lastErrorName: null,
-        lastErrorReason: null,
-        lastErrorRetryAt: null,
         lastCheckedAt: new Date(),
         updatedAt: new Date(),
       },
@@ -314,9 +308,25 @@ export const orderRepository = {
    * subsequent calls are no-ops because we filter by `gateOpenedAt: null`.
    */
   async markGateOpened(id: number): Promise<void> {
+    const now = new Date();
     await prisma.polyswapOrder.updateMany({
-      where: { id, gateOpenedAt: null },
-      data: { gateOpenedAt: new Date(), updatedAt: new Date() },
+      where: { id, status: "live", gateOpenedAt: null },
+      data: {
+        gateOpenedAt: now,
+        lastErrorName: null,
+        lastErrorReason: null,
+        lastErrorRetryAt: null,
+        lastCheckedAt: now,
+        updatedAt: now,
+      },
+    });
+  },
+
+  /** Health checks only act on live snapshots. A concurrent settlement wins. */
+  async updateLiveOrderStatus(id: number, status: OrderStatus): Promise<void> {
+    await prisma.polyswapOrder.updateMany({
+      where: { id, status: "live" },
+      data: { status, updatedAt: new Date() },
     });
   },
 
@@ -374,6 +384,7 @@ export const orderRepository = {
   async getLiveOrders(): Promise<PolyswapOrderRow[]> {
     const rows = await prisma.polyswapOrder.findMany({
       where: { status: "live" },
+      include: sentinelStatus,
       orderBy: { createdAt: "asc" },
     });
     return rows.map(toPolyswapOrderRow);

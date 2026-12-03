@@ -138,19 +138,32 @@ export const sentinelRepository = {
     });
   },
 
-  async markSentinelFilledForOrder(orderId: number): Promise<void> {
-    const order = await prisma.polyswapOrder.findUnique({
-      where: { id: orderId },
-      select: { sentinelId: true },
+  async getSentinelsAwaitingMatch(since: Date) {
+    const rows = await prisma.polymarketSentinel.findMany({
+      where: {
+        filledAt: null,
+        status: { in: ["live", "filled"] },
+        orders: { some: { createdAt: { gte: since }, status: { in: ["live", "filled"] } } },
+      },
+      include: { market: { select: { conditionId: true } } },
     });
-    if (!order?.sentinelId) return;
-    await sentinelRepository.markSentinelFilled(order.sentinelId);
+    return rows.map((row) => ({
+      ...toPolymarketSentinelRow(row),
+      conditionId: row.market.conditionId,
+    }));
+  },
+
+  async recordTriggerMatch(id: number, matchedAt: Date): Promise<void> {
+    await prisma.polymarketSentinel.updateMany({
+      where: { id, filledAt: null, status: { in: ["live", "filled"] } },
+      data: { status: "filled", filledAt: matchedAt, updatedAt: new Date() },
+    });
   },
 
   async markSentinelFilled(id: number): Promise<void> {
     await prisma.polymarketSentinel.updateMany({
       where: { id, status: { in: ["activating", "live"] } },
-      data: { status: "filled", filledAt: new Date(), updatedAt: new Date() },
+      data: { status: "filled", updatedAt: new Date() },
     });
   },
 };

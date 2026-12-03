@@ -93,6 +93,8 @@ export interface PolyswapOrderRow {
   cow_order_status: "presignaturePending" | "open" | "fulfilled" | "cancelled" | "expired" | null;
   filled_at: Date | null;
   gate_opened_at: Date | null;
+  sentinel_filled_at?: Date | null;
+  sentinel_status?: PolymarketSentinelStatus | null;
   actual_sell_amount: string | null;
   actual_buy_amount: string | null;
   created_at: Date;
@@ -124,6 +126,7 @@ export interface PublicPolyswapOrder {
   last_error_retry_at: string | null;
   filled_at: string | null;
   gate_opened_at: string | null;
+  trigger_matched_at: string | null;
   actual_sell_amount: string | null;
   actual_buy_amount: string | null;
   /** When the order (or its draft) was recorded: tells a fresh draft from a stalled one. */

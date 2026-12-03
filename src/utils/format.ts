@@ -53,7 +53,7 @@ export function formatDate(date: string | number | Date): string {
   });
 }
 
-export function formatDateTime(date: string | number | Date): string {
+export function formatDateTime(date: string | number | Date, includeSeconds = false): string {
   const d = new Date(date);
   if (Number.isNaN(d.getTime())) return "—";
   return d.toLocaleString("en-US", {
@@ -62,10 +62,11 @@ export function formatDateTime(date: string | number | Date): string {
     year: "numeric",
     hour: "numeric",
     minute: "2-digit",
+    second: includeSeconds ? "2-digit" : undefined,
   });
 }
 
-export function formatDuration(milliseconds: number): string {
+export function formatDuration(milliseconds: number, includeSeconds = false): string {
   if (!Number.isFinite(milliseconds)) return "—";
 
   const totalSeconds = Math.max(0, Math.floor(milliseconds / 1_000));
@@ -74,6 +75,13 @@ export function formatDuration(milliseconds: number): string {
   const minutes = Math.floor((totalSeconds % 3_600) / 60);
   const seconds = totalSeconds % 60;
 
+  if (includeSeconds) {
+    return (
+      [days && `${days}d`, hours && `${hours}h`, minutes && `${minutes}m`, seconds && `${seconds}s`]
+        .filter(Boolean)
+        .join(" ") || "0s"
+    );
+  }
   if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
   if (hours > 0) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
   if (minutes > 0) return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;

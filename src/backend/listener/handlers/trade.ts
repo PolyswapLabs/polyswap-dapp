@@ -3,6 +3,7 @@ import gpv2Abi from "@/abi/GPV2Settlement.json";
 import { orderRepository } from "@/backend/db/orderRepository";
 import { createLogger } from "@/backend/logger";
 import { isMinedLog } from "@/backend/listener/events";
+import { getPublicClient } from "@/backend/rpc/clients";
 
 const log = createLogger("trade");
 
@@ -38,8 +39,11 @@ export async function handleTrade(eventLog: Log): Promise<boolean> {
     return false;
   }
 
+  const timestamp =
+    eventLog.blockTimestamp ??
+    (await getPublicClient().getBlock({ blockNumber: eventLog.blockNumber })).timestamp;
   await orderRepository.updateOrderStatusById(order.id, "filled", {
-    filledAt: new Date(),
+    filledAt: new Date(Number(timestamp) * 1000),
     fillTransactionHash: eventLog.transactionHash,
     fillBlockNumber: Number(eventLog.blockNumber),
     fillLogIndex: Number(eventLog.logIndex),

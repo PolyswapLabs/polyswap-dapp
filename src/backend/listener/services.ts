@@ -38,7 +38,8 @@ function cron(
 export function buildServices(
   mode: Mode,
   intervals: Intervals,
-  eventOptions: EventHandlingOptions
+  eventOptions: EventHandlingOptions,
+  triggerSyncStart: Date | null
 ): Service[] {
   const { positionSellMinutes, draftJanitorSeconds, orderHealthCheckSeconds } = intervals;
   const tradingCrons = [
@@ -48,7 +49,9 @@ export function buildServices(
       "order-health-check",
       orderHealthCheckSeconds,
       "s",
-      startOrderHealthCheck,
+      (interval) => {
+        if (triggerSyncStart) startOrderHealthCheck(triggerSyncStart, interval);
+      },
       stopOrderHealthCheck
     ),
   ];

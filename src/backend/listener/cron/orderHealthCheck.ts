@@ -4,10 +4,14 @@ import { syncCowOrderStatus } from "@/backend/listener/orderHealth/cowOrderbookS
 import { flagCowShedFundingShortfall } from "@/backend/listener/orderHealth/cowShedFunding";
 import { expireIfNeeded } from "@/backend/listener/orderHealth/expiry";
 import { extractRevertData, recordRevert } from "@/backend/listener/orderHealth/revertClassifier";
+import { syncSentinelMatches } from "@/backend/listener/orderHealth/sentinelMatches";
 import { createLogger } from "@/backend/logger";
-import { readOrdersTradeability, type TradeabilityResult } from "@/backend/rpc/composableCow";
+import {
+  readOrderAuthorizations,
+  readOrdersTradeability,
+  type TradeabilityResult,
+} from "@/backend/rpc/composableCow";
 import { orderRepository } from "@/backend/db/orderRepository";
-import { sentinelRepository } from "@/backend/db/sentinelRepository";
 import { activateSentinel } from "@/backend/services/polymarketSentinelService";
 import { encodeStaticInput } from "@/backend/utils/conditionalOrderCodec";
 import { createIntervalJob } from "./intervalJob";
@@ -35,49 +39,6 @@ export function reconstructStaticInput(order: PolyswapOrderRow): Hex {
   });
 }
 
-/** Returns false when the retry failed and this order should wait for the next tick. */
-async function retrySentinelActivation(order: PolyswapOrderRow): Promise<boolean> {
-  if (order.sentinel_id === null || !order.transaction_hash) return true;
-  try {
-    await activateSentinel(order.sentinel_id, order.transaction_hash, {
-      handler: order.handler,
-      polymarketOrderHash: order.polymarket_order_hash,
-      makerAmount: order.polymarket_maker_amount,
-    });
-    return true;
-  } catch (error) {
-    log.warn(`sentinel activation retry failed for order ${order.id}`, error);
-    return false;
-  }
-}
-
-// The first success opens the gate, which lets the UI distinguish "still waiting for trigger"
-// from "trigger fired, waiting for the swap to settle".
-async function markFillable(order: PolyswapOrderRow): Promise<void> {
-  await orderRepository.clearOrderError(order.id);
-  if (!order.gate_opened_at) {
-    await orderRepository.markGateOpened(order.id);
-    await sentinelRepository.markSentinelFilledForOrder(order.id);
-  }
-}
-
-/** Runs the off-chain steps before the tradeability read; null when the order is done for this pass. */
-async function prepareTradeabilityCheck(
-  order: PolyswapOrderRow
-): Promise<ConditionalOrderParams | null> {
-  // Without these the conditional-order params can't be reconstructed.
-  if (!order.handler || !order.salt) return null;
-
-  if (await expireIfNeeded(order)) return null;
-  if (!(await retrySentinelActivation(order))) return null;
-
-  return {
-    handler: order.handler as Address,
-    salt: order.salt as Hex,
-    staticInput: reconstructStaticInput(order),
-  };
-}
-
 /** Records one order's result from the batched `getTradeableOrderWithSignature` read. */
 export async function applyTradeability(
   order: PolyswapOrderRow,
@@ -91,80 +52,117 @@ export async function applyTradeability(
     else log.error(`unrecognised error for order ${order.id}`, result.error);
     return;
   }
-  await markFillable(order);
+  await orderRepository.markGateOpened(order.id);
   await flagCowShedFundingShortfall(order).catch((err: unknown) =>
     log.warn(`order ${order.id}: funding check failed`, err)
   );
 }
 
-/** Prepares every order, isolating failures; returns the orders whose tradeability must be read. */
-async function prepareChecks(live: PolyswapOrderRow[]) {
-  const prepared = new Map<number, ConditionalOrderParams | null>();
-  for (const order of live) {
-    try {
-      prepared.set(order.id, await prepareTradeabilityCheck(order));
-    } catch (err) {
-      log.error(`order ${order.id} crashed`, err);
-    }
-  }
-  return prepared;
+function needsTradeabilityCheck(order: PolyswapOrderRow, since: Date): boolean {
+  return (
+    order.created_at >= since &&
+    Boolean(order.sentinel_filled_at) &&
+    !order.gate_opened_at &&
+    Boolean(order.handler) &&
+    Boolean(order.salt)
+  );
 }
 
-/** One batched read for every prepared order; a failed read leaves those orders unresolved. */
-async function readTradeability(
-  live: PolyswapOrderRow[],
-  prepared: Map<number, ConditionalOrderParams | null>
-): Promise<Map<number, TradeabilityResult>> {
-  const checks = live.flatMap((order) => {
-    const params = prepared.get(order.id);
-    return params ? [{ order, params }] : [];
-  });
-  if (checks.length === 0) return new Map();
-  try {
-    const results = await readOrdersTradeability(
-      checks.map(({ order, params }) => ({ owner: order.owner as Address, params }))
-    );
-    return new Map(checks.map(({ order }, i) => [order.id, results[i] as TradeabilityResult]));
-  } catch (err) {
-    log.error(`tradeability read failed for ${checks.length} order(s)`, err);
-    return new Map();
-  }
-}
-
-async function runOrderHealthCheck(checkCowStatus: boolean): Promise<void> {
-  const live = await orderRepository.getLiveOrders();
-  if (live.length === 0) {
-    log.debug("no live orders to check");
+async function retrySentinelActivation(order: PolyswapOrderRow): Promise<void> {
+  if (
+    order.sentinel_id === null ||
+    !order.transaction_hash ||
+    (order.sentinel_status !== "prepared" && order.sentinel_status !== "activating")
+  ) {
     return;
   }
-  log.debug(`checking ${live.length} live order(s)`);
-  const prepared = await prepareChecks(live);
-  const results = await readTradeability(live, prepared);
+  await activateSentinel(order.sentinel_id, order.transaction_hash, {
+    handler: order.handler,
+    polymarketOrderHash: order.polymarket_order_hash,
+    makerAmount: order.polymarket_maker_amount,
+  });
+}
+
+async function findRemovedOrders(live: readonly PolyswapOrderRow[]): Promise<Set<number>> {
+  const orders = live.filter((order) => order.order_hash);
+  if (!orders.length) return new Set();
+  try {
+    const results = await readOrderAuthorizations(
+      orders.map((order) => ({ owner: order.owner as Address, orderHash: order.order_hash as Hex }))
+    );
+    return new Set(orders.filter((_, i) => results[i] === false).map(({ id }) => id));
+  } catch (error) {
+    log.warn("could not check order authorizations", error);
+    return new Set();
+  }
+}
+
+export async function runOrderHealthCheck(since: Date, checkCowStatus: boolean): Promise<void> {
+  await syncSentinelMatches(since).catch((error: unknown) =>
+    log.warn("could not sync Polymarket matches", error)
+  );
+  const live = await orderRepository.getLiveOrders();
+  const removed = await findRemovedOrders(live);
+  const checks: Array<{ order: PolyswapOrderRow; owner: Address; params: ConditionalOrderParams }> =
+    [];
+
   for (const order of live) {
-    // An order whose preparation crashed is skipped for this pass, as before.
-    if (!prepared.has(order.id)) continue;
     try {
-      const result = results.get(order.id);
-      if (result) await applyTradeability(order, result);
-      if (checkCowStatus) await syncCowOrderStatus(order);
+      if (removed.has(order.id)) {
+        await orderRepository.updateLiveOrderStatus(order.id, "canceled");
+        continue;
+      }
+      if (await expireIfNeeded(order)) continue;
+      await retrySentinelActivation(order);
+      if (needsTradeabilityCheck(order, since)) {
+        checks.push({
+          order,
+          owner: order.owner as Address,
+          params: {
+            handler: order.handler as Address,
+            salt: order.salt as Hex,
+            staticInput: reconstructStaticInput(order),
+          },
+        });
+      }
+      // CoW events normally settle the row. Repair missing UIDs and reconcile swaps stuck after a trigger.
+      const triggeredAt = order.gate_opened_at ?? order.sentinel_filled_at;
+      if (
+        checkCowStatus &&
+        (!order.order_uid ||
+          (triggeredAt &&
+            Date.now() - triggeredAt.getTime() >= COW_STATUS_CHECK_INTERVAL_SECONDS * 1000))
+      ) {
+        await syncCowOrderStatus(order);
+      }
     } catch (err) {
       log.error(`order ${order.id} crashed`, err);
     }
   }
+
+  const results = await readOrdersTradeability(checks);
+  for (const [i, { order }] of checks.entries()) {
+    const result = results[i];
+    if (!result) continue;
+    try {
+      await applyTradeability(order, result);
+    } catch (error) {
+      log.error(`order ${order.id} tradeability update failed`, error);
+    }
+  }
 }
 
-let passesPerCowStatusCheck = 0;
-let pass = 0;
-const job = createIntervalJob("order-health", () => {
-  const checkCowStatus = pass === 0;
-  pass = (pass + 1) % passesPerCowStatusCheck;
-  return runOrderHealthCheck(checkCowStatus);
-});
-
-export function startOrderHealthCheck(intervalSeconds = 60): void {
-  if (passesPerCowStatusCheck > 0) return;
+let job: ReturnType<typeof createIntervalJob> | null = null;
+export function startOrderHealthCheck(since: Date, intervalSeconds = 60): void {
+  if (job) return;
   // Round up for custom health intervals so CoW is never polled sooner than configured.
-  passesPerCowStatusCheck = Math.ceil(COW_STATUS_CHECK_INTERVAL_SECONDS / intervalSeconds);
+  const passesPerCowStatusCheck = Math.ceil(COW_STATUS_CHECK_INTERVAL_SECONDS / intervalSeconds);
+  let pass = 0;
+  job = createIntervalJob("order-health", () => {
+    const checkCowStatus = pass === 0;
+    pass = (pass + 1) % passesPerCowStatusCheck;
+    return runOrderHealthCheck(since, checkCowStatus);
+  });
   job.start(intervalSeconds * 1000);
   log.debug(
     `every ${intervalSeconds}s; CoW status every ${passesPerCowStatusCheck * intervalSeconds}s`
@@ -172,7 +170,6 @@ export function startOrderHealthCheck(intervalSeconds = 60): void {
 }
 
 export function stopOrderHealthCheck(): void {
-  job.stop();
-  passesPerCowStatusCheck = 0;
-  pass = 0;
+  job?.stop();
+  job = null;
 }

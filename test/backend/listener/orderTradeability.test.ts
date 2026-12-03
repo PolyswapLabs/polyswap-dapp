@@ -6,6 +6,7 @@ import {
   encodeErrorResult,
   encodeFunctionResult,
   multicall3Abi,
+  parseAbi,
   type Address,
   type Hex,
 } from "viem";
@@ -16,10 +17,11 @@ process.env.ENVIRONMENT = "local";
 process.env.RPC_URL = "http://127.0.0.1:1";
 
 const { readOrdersTradeability } = await import("@/backend/rpc/composableCow");
-const { applyTradeability, startOrderHealthCheck, stopOrderHealthCheck } =
+const { applyTradeability, runOrderHealthCheck, startOrderHealthCheck, stopOrderHealthCheck } =
   await import("@/backend/listener/cron/orderHealthCheck");
 const { extractRevertData } = await import("@/backend/listener/orderHealth/revertClassifier");
 const { orderRepository } = await import("@/backend/db/orderRepository");
+const { sentinelRepository } = await import("@/backend/db/sentinelRepository");
 
 const OWNER: Address = "0x1111111111111111111111111111111111111111";
 const order = (n: number) => ({
@@ -135,38 +137,92 @@ const storedOrder = {
   gate_opened_at: null,
 } as unknown as PolyswapOrderRow;
 
-test("order health checks run each minute and CoW status is checked every two minutes", async (t) => {
+test("order health runs every minute and only reconciles overdue triggered swaps with CoW", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   t.after(stopOrderHealthCheck);
+  const awaitingMatches = t.mock.method(
+    sentinelRepository,
+    "getSentinelsAwaitingMatch",
+    async () => []
+  );
   const liveOrders = t.mock.method(orderRepository, "getLiveOrders", async () => [
-    { ...storedOrder, end_time: new Date(0), order_uid: "0x01" },
+    { ...storedOrder, order_uid: "0x01", gate_opened_at: new Date(Date.now() - 180_000) },
+    { ...storedOrder, order_uid: "0x02" },
   ]);
-  const updateStatus = t.mock.method(orderRepository, "updateOrderStatusById", async () => true);
   const fetchStatus = t.mock.method(
     globalThis,
     "fetch",
     async (_input: RequestInfo | URL) => new Response(null, { status: 404 })
   );
 
-  startOrderHealthCheck();
+  startOrderHealthCheck(new Date(0));
   for (let pass = 1; pass <= 4; pass++) {
     t.mock.timers.tick(60_000);
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal(liveOrders.mock.callCount(), pass);
-    assert.equal(updateStatus.mock.callCount(), pass);
+    assert.equal(awaitingMatches.mock.callCount(), pass);
     const cowRequests = fetchStatus.mock.calls.filter(({ arguments: [input] }) =>
       String(input).endsWith("/api/v1/orders/0x01")
     );
     assert.equal(cowRequests.length, Math.ceil(pass / 2));
+    assert.equal(fetchStatus.mock.callCount(), cowRequests.length);
   }
 });
 
 test("a database failure after a tradeable read is not reported as an unrecognised revert", async (t) => {
-  t.mock.method(orderRepository, "clearOrderError", async () => {
+  t.mock.method(orderRepository, "markGateOpened", async () => {
     throw new Error("db down");
   });
 
   await assert.rejects(applyTradeability(storedOrder, { status: "success" }), /db down/);
+});
+
+test("only new triggered orders still awaiting a successful check are simulated", async (t) => {
+  const since = new Date(1_000);
+  const base = { ...storedOrder, order_hash: `0x${"22".repeat(32)}`, created_at: since };
+  const triggered = { ...base, sentinel_filled_at: new Date(2_000) };
+  t.mock.method(sentinelRepository, "getSentinelsAwaitingMatch", async () => []);
+  t.mock.method(orderRepository, "getLiveOrders", async () => [
+    { ...base, id: 1 },
+    { ...triggered, id: 2 },
+    { ...triggered, id: 3, gate_opened_at: new Date(3_000) },
+    { ...triggered, id: 4, created_at: new Date(999) },
+    { ...base, id: 5 },
+  ]);
+  const markReady = t.mock.method(orderRepository, "markGateOpened", async () => undefined);
+  const updateStatus = t.mock.method(
+    orderRepository,
+    "updateLiveOrderStatus",
+    async () => undefined
+  );
+  const authAbi = parseAbi(["function singleOrders(address,bytes32) view returns (bool)"]);
+  const rpc = stubAggregate3(t, (calls, request) => {
+    if (request === 0) {
+      assert.equal(calls.length, 5);
+      return calls.map((_, i) => ({
+        success: true,
+        returnData: encodeFunctionResult({
+          abi: authAbi,
+          functionName: "singleOrders",
+          result: i !== 4,
+        }),
+      }));
+    }
+    assert.equal(calls.length, 1);
+    return [{ success: true, returnData: TRADEABLE }];
+  });
+
+  await runOrderHealthCheck(since, false);
+
+  assert.equal(rpc.mock.callCount(), 2);
+  assert.deepEqual(
+    markReady.mock.calls.map(({ arguments: args }) => args),
+    [[2]]
+  );
+  assert.deepEqual(
+    updateStatus.mock.calls.map(({ arguments: args }) => args),
+    [[5, "canceled"]]
+  );
 });
 
 /**

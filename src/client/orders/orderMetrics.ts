@@ -12,11 +12,11 @@ import { DAY_MS } from "@/utils/time";
  * the live odds drop to or below the line.
  */
 export function describeTriggerDistance(
-  order: Pick<OrderViewModel, "phase" | "gateOpenedAt" | "threshold">,
+  order: Pick<OrderViewModel, "phase" | "gateOpenedAt" | "triggerMatchedAt" | "threshold">,
   odds: number
 ): string {
   if (order.phase === "filled") return "Filled";
-  if (order.gateOpenedAt) return "Trigger fired";
+  if (order.triggerMatchedAt || order.gateOpenedAt) return "Trigger fired";
   if (odds <= order.threshold) return "Threshold met";
   return `${formatPointsAway(odds, order.threshold)} until trigger`;
 }

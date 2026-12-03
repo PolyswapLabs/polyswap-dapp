@@ -16,6 +16,7 @@ import {
   createWalletClient,
   erc20Abi,
   erc1155Abi,
+  isHash,
   maxUint256,
   recoverAddress,
   type Address,
@@ -192,6 +193,44 @@ export class PolymarketOrderService {
       orders.push(...page.items);
     }
     return orders;
+  }
+
+  async listConfirmedOrderMatches(
+    orderHash: string,
+    createdAt: Date,
+    conditionId: string | null
+  ): Promise<Map<Hex, Date>> {
+    const wanted = orderHash.toLowerCase();
+    const matches = new Map<Hex, Date>();
+    const pages = this.getReady().clobClient.listAccountTrades(
+      {
+        market: conditionId ?? undefined,
+        after: String(Math.floor(createdAt.getTime() / 1000) - 1),
+      },
+      { signal: AbortSignal.timeout(10_000) }
+    );
+    for await (const { items } of pages) {
+      for (const trade of items) {
+        if (trade.status !== "TRADE_STATUS_CONFIRMED") continue;
+        const txHash = trade.transactionHash?.toLowerCase();
+        if (!txHash || !isHash(txHash)) continue;
+        const belongsToOrder =
+          trade.takerOrderId.toLowerCase() === wanted ||
+          trade.makerOrders.some((maker) => maker.orderId.toLowerCase() === wanted);
+        if (!belongsToOrder) continue;
+
+        const matchedAt = new Date(trade.matchedAt);
+        const previous = matches.get(txHash);
+        if (
+          !Number.isFinite(matchedAt.getTime()) ||
+          (previous && previous.getTime() !== matchedAt.getTime())
+        ) {
+          throw new Error("Polymarket match time is ambiguous for this transaction");
+        }
+        matches.set(txHash, matchedAt);
+      }
+    }
+    return matches;
   }
 
   async getOnChainOrderStatus(orderHash: Hex, context: TradingContext) {

@@ -185,5 +185,5 @@ export async function recordRevert(order: PolyswapOrderRow, data: Hex): Promise<
 
   if (logLevel) log[logLevel](`order ${order.id}${logDetail}`);
   await orderRepository.setOrderError(order.id, errorCode, reason, retryAt);
-  if (nextStatus) await orderRepository.updateOrderStatusById(order.id, nextStatus);
+  if (nextStatus) await orderRepository.updateLiveOrderStatus(order.id, nextStatus);
 }

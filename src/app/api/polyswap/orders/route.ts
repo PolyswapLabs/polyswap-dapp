@@ -3,7 +3,7 @@ import { isAddress } from "viem";
 import { createOrder, OrderRejectedError } from "@/backend/orders/createOrder";
 import { parseCreateOrderRequest } from "@/backend/orders/createOrderRequest";
 import { orderRepository } from "@/backend/db/orderRepository";
-import { toPublicPolyswapOrder } from "@/backend/utils/publicPolyswapOrder";
+import { toPublicPolyswapOrders } from "@/backend/utils/publicPolyswapOrder";
 import { createApiErrorResponder } from "@/server/apiError";
 import { isOrderCreationDisabled } from "@/shared/env";
 
@@ -135,7 +135,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      data: orders.map(toPublicPolyswapOrder),
+      data: await toPublicPolyswapOrders(orders),
       count: orders.length,
       pagination: {
         limit: limitNum,

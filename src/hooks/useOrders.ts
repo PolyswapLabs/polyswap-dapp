@@ -29,7 +29,7 @@ export function useOrders(): UseOrdersResult {
     queryFn: () => (address ? getOrdersByAccount(address) : []),
     enabled: Boolean(address),
     staleTime: ORDERS_STALE_MS,
-    // A fresh draft turns live within seconds; poll so the page doesn't keep it as a draft.
+    // Refresh while there are drafts or live swaps to track.
     refetchInterval: (q) => ordersRefetchInterval(q.state.data),
   });
 
@@ -39,12 +39,12 @@ export function useOrders(): UseOrdersResult {
   // renders without them. A follow-up could batch market lookups by id.
   const orders = (query.data ?? []).map((o) => toOrderView(o, tokenMap));
 
-  const failure = query.error ?? tokensQ.error;
+  const failure = (query.data ? null : query.error) ?? tokensQ.error;
 
   return {
     orders,
     isLoading: query.isLoading || tokensQ.isLoading,
-    isError: query.isError || tokensQ.isError,
+    isError: Boolean(failure),
     errorMessage: failure ? getErrorMessage(failure, "Failed to load orders") : null,
     walletConnected: isConnected,
   };

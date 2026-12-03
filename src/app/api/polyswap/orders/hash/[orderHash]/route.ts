@@ -65,7 +65,7 @@ export async function GET(
 
     return NextResponse.json({
       success: true,
-      data: toPublicPolyswapOrder(order),
+      data: await toPublicPolyswapOrder(order),
       message: "Order retrieved successfully",
     });
   } catch (error) {

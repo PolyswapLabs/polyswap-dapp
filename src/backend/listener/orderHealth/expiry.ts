@@ -17,6 +17,6 @@ export async function expireIfNeeded(order: PolyswapOrderRow): Promise<boolean> 
   log.info(
     `order ${order.id} expired (${order.explicit_deadline ? "deadline passed" : "market resolved"})`
   );
-  await orderRepository.updateOrderStatusById(order.id, "expired");
+  await orderRepository.updateLiveOrderStatus(order.id, "expired");
   return true;
 }

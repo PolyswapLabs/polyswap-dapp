@@ -68,6 +68,7 @@ export const getApiDocs = () => {
               last_error_retry_at: { type: "string", nullable: true },
               filled_at: { type: "string", format: "date-time", nullable: true },
               gate_opened_at: { type: "string", format: "date-time", nullable: true },
+              trigger_matched_at: { type: "string", format: "date-time", nullable: true },
               actual_sell_amount: { type: "string", nullable: true },
               actual_buy_amount: { type: "string", nullable: true },
             },

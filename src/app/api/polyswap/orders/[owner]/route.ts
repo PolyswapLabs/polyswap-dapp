@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { orderRepository } from "@/backend/db/orderRepository";
-import { toPublicPolyswapOrder } from "@/backend/utils/publicPolyswapOrder";
+import { toPublicPolyswapOrders } from "@/backend/utils/publicPolyswapOrder";
 import { createApiErrorResponder } from "@/server/apiError";
 
 const apiError = createApiErrorResponder("api-orders-owner");
@@ -77,7 +77,7 @@ export async function GET(
 
     return NextResponse.json({
       success: true,
-      data: orders.map(toPublicPolyswapOrder),
+      data: await toPublicPolyswapOrders(orders),
       count: orders.length,
       pagination: {
         limit: limitNum,
