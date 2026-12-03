@@ -5,7 +5,7 @@ import { formatUnits, type Address } from "viem";
 import { useAccount, usePublicClient } from "wagmi";
 import { pendingTxTargetKey } from "@/client/pendingTx";
 import type { TxCall } from "@/client/tx";
-import type { useCowShedFunds, ShedTokenFunds } from "@/hooks/useCowShedFunds";
+import type { ShedFunds, ShedTokenFunds } from "@/hooks/useDashboardFunds";
 import { usePendingTxKeys } from "@/hooks/usePendingTx";
 import { shedTransaction, shedTransferCall } from "@/shared/cowShed";
 import { getErrorMessage } from "@/utils/errors";
@@ -21,7 +21,7 @@ export interface ShedFundsRow extends ShedTokenFunds {
 }
 
 /** Withdrawing a token's free funds from the connected EOA's CoW Shed back to the EOA. */
-export function useShedWithdraw(shedFunds: ReturnType<typeof useCowShedFunds>) {
+export function useShedWithdraw(shedFunds: ShedFunds) {
   const { address } = useAccount();
   const publicClient = usePublicClient();
   const [signing, setSigning] = useState<{

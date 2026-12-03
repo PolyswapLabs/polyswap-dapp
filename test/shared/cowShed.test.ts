@@ -8,7 +8,6 @@ import {
   cowShedAbi,
   cowShedAddress,
   encodeRegisterFromShed,
-  hasFundingShortfall,
   orderDigestFromUid,
   pollFundsHook,
   pollerScheduleId,
@@ -130,11 +129,4 @@ test("a shed removal returns pulled funds to the account in the same batch", () 
 test("the order digest is the first 32 bytes of a CoW order UID", () => {
   const digest = `0x${"12".repeat(32)}`;
   assert.equal(orderDigestFromUid(`${digest}${"34".repeat(20)}${"56".repeat(4)}`), digest);
-});
-
-test("a funding shortfall needs an unfunded order and too little balance or allowance", () => {
-  assert.equal(hasFundingShortfall([false, 10n, 10n], 10n), false);
-  assert.equal(hasFundingShortfall([false, 9n, 100n], 10n), true);
-  assert.equal(hasFundingShortfall([false, 100n, 9n], 10n), true);
-  assert.equal(hasFundingShortfall([true, 0n, 0n], 10n), false);
 });

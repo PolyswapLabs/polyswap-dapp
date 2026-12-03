@@ -52,6 +52,7 @@ export function useOrders(): UseOrdersResult {
 
 export function useOrder(orderId: string): {
   order: OrderViewModel | null;
+  orders: OrderViewModel[];
   isLoading: boolean;
   isError: boolean;
   errorMessage: string | null;
@@ -59,5 +60,5 @@ export function useOrder(orderId: string): {
 } {
   const { orders, isLoading, isError, errorMessage, walletConnected } = useOrders();
   const order = orders.find((o) => o.id === orderId) ?? null;
-  return { order, isLoading, isError, errorMessage, walletConnected };
+  return { order, orders, isLoading, isError, errorMessage, walletConnected };
 }

@@ -24,6 +24,7 @@ interface SwapHeaderProps {
   pendingTx: OrderTxAction | null;
   cancelError: string | null;
   cancelNotice: string | null;
+  fundingIssue?: string | null;
   onCancel: () => void;
   onCheckStatus: () => void;
   onResumeSigning: () => void;
@@ -40,6 +41,7 @@ export function SwapHeader({
   pendingTx,
   cancelError,
   cancelNotice,
+  fundingIssue,
   onCancel,
   onCheckStatus,
   onResumeSigning,
@@ -52,6 +54,7 @@ export function SwapHeader({
         <BackLink href="/dashboard">Back to my swaps</BackLink>
         <Status
           kind={order.phase === "draft" ? "draft" : order.status}
+          fundingIssue={fundingIssue}
           className="min-h-8 shrink-0 px-3 text-xs sm:min-h-9 sm:px-4 sm:text-[13px]"
         />
       </div>
@@ -113,7 +116,11 @@ export function SwapHeader({
           </div>
         )}
       </div>
-      <OrderErrorNotice order={order} />
+      {fundingIssue ? (
+        <ErrorAlert className="mt-4 px-4 py-3 text-sm text-ink">{fundingIssue}</ErrorAlert>
+      ) : (
+        <OrderErrorNotice order={order} />
+      )}
       {cancelError && <ErrorAlert className="mt-4 px-4 py-3 text-sm">{cancelError}</ErrorAlert>}
     </div>
   );
@@ -136,16 +143,6 @@ const DRAFT_SIGNING_COPY: Record<DraftSigningState, string> = {
 export function RetryNote({ retryAt }: { retryAt: number | null }) {
   if (retryAt === null || retryAt <= Math.floor(Date.now() / 1000)) return null;
   return <> · retry around {formatDateTime(retryAt * 1000)}</>;
-}
-
-/** A live CoW Shed order the wallet can no longer fund: the poller can't pull the sell amount. */
-export function FundingShortfallNotice({ order }: { order: OrderViewModel }) {
-  return (
-    <ErrorAlert className="mt-4 px-4 py-3 text-sm">
-      Your wallet&apos;s {order.sellSymbol} balance or approval no longer covers this swap. Top it
-      up before the trigger fires, or the swap can&apos;t settle.
-    </ErrorAlert>
-  );
 }
 
 function OrderErrorNotice({ order }: { order: OrderViewModel }) {

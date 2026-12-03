@@ -68,11 +68,14 @@ test("the timeline measures the wait from the Polymarket match, with second prec
 
 const swapHeader = (
   draftSigning: DraftSigningState | null,
-  pendingTx: "create" | "cancel" | null = null
+  pendingTx: "create" | "cancel" | null = null,
+  fundingIssue: string | null = null
 ) =>
   renderToStaticMarkup(
     createElement(SwapHeader, {
-      order: draftSigning ? draftOrder : { ...draftOrder, phase: "live" },
+      order: draftSigning
+        ? draftOrder
+        : { ...draftOrder, phase: "live", status: fundingIssue ? "ready" : "waiting" },
       marketQuestion: "Will it happen?",
       isTitlePending: false,
       cancellable: !draftSigning,
@@ -82,6 +85,7 @@ const swapHeader = (
       pendingTx,
       cancelError: null,
       cancelNotice: null,
+      fundingIssue,
       onCancel: () => undefined,
       onCheckStatus: () => undefined,
       onResumeSigning: () => undefined,
@@ -99,6 +103,14 @@ test("a confirmed order's cancel button is enabled", () => {
   const html = swapHeader(null);
   assert.match(html, /Cancel swap/);
   assert.doesNotMatch(html, /disabled=""/);
+});
+
+test("a funding issue shows the blocked status and the cause beside the swap controls", () => {
+  const reason = "Insufficient USDC balance in your Safe.";
+  const html = swapHeader(null, null, reason);
+  assert.match(html, /BLOCKED/);
+  assert.match(html, /role="alert"[^>]*>Insufficient USDC balance in your Safe\./);
+  assert.match(html, /Cancel swap/);
 });
 
 test("a draft whose creation transaction is pending offers to check on it", () => {

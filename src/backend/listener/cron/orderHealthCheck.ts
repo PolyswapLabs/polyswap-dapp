@@ -1,7 +1,6 @@
 import { zeroHash, type Address, type Hex } from "viem";
 import type { ConditionalOrderParams, PolyswapOrderRow } from "@/backend/interfaces/PolyswapOrder";
 import { syncCowOrderStatus } from "@/backend/listener/orderHealth/cowOrderbookSync";
-import { flagCowShedFundingShortfall } from "@/backend/listener/orderHealth/cowShedFunding";
 import { expireIfNeeded } from "@/backend/listener/orderHealth/expiry";
 import { extractRevertData, recordRevert } from "@/backend/listener/orderHealth/revertClassifier";
 import { syncSentinelMatches } from "@/backend/listener/orderHealth/sentinelMatches";
@@ -53,9 +52,6 @@ export async function applyTradeability(
     return;
   }
   await orderRepository.markGateOpened(order.id);
-  await flagCowShedFundingShortfall(order).catch((err: unknown) =>
-    log.warn(`order ${order.id}: funding check failed`, err)
-  );
 }
 
 function needsTradeabilityCheck(order: PolyswapOrderRow, since: Date): boolean {

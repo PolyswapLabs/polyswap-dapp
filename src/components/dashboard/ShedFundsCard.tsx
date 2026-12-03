@@ -3,11 +3,11 @@
 import { Button } from "@/components/primitives/Button";
 import { ErrorAlert } from "@/components/primitives/PageBlocks";
 import { TxSignModal } from "@/components/modals/TxSignModal";
-import type { useCowShedFunds } from "@/hooks/useCowShedFunds";
+import type { ShedFunds } from "@/hooks/useDashboardFunds";
 import { useShedWithdraw, type ShedFundsRow } from "@/hooks/useShedWithdraw";
 
 /** Sell tokens the connected EOA's CoW Shed holds beyond what its live swaps need. */
-export function ShedFundsPanel({ shedFunds }: { shedFunds: ReturnType<typeof useCowShedFunds> }) {
+export function ShedFundsPanel({ shedFunds }: { shedFunds: ShedFunds }) {
   const { rows, withdraw, checkStatus, preparing, error, modalProps } = useShedWithdraw(shedFunds);
   if (rows.length === 0 && !modalProps) return null;
   return (

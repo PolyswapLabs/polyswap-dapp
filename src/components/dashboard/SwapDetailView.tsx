@@ -6,19 +6,12 @@ import { DetailSkeleton } from "@/components/primitives/DetailSkeleton";
 import { PageMessage } from "@/components/primitives/PageBlocks";
 import { TxSignModal } from "@/components/modals/TxSignModal";
 import { useCancelSwap } from "@/hooks/useCancelSwap";
-import { useCowShedFunds } from "@/hooks/useCowShedFunds";
-import { useCowShedOrderFunds } from "@/hooks/useCowShedOrderFunds";
-import { useOrder, useOrders } from "@/hooks/useOrders";
+import { useDashboardFunds } from "@/hooks/useDashboardFunds";
+import { useOrder } from "@/hooks/useOrders";
 import { useOrderOddsSeries } from "@/hooks/useOrderOddsSeries";
 import { OddsTracker } from "./OddsTracker";
 import { ShedFundsPanel } from "./ShedFundsCard";
-import {
-  CowOrderCard,
-  DealCard,
-  FundingShortfallNotice,
-  MarketLinkCard,
-  SwapHeader,
-} from "./SwapDetailSections";
+import { CowOrderCard, DealCard, MarketLinkCard, SwapHeader } from "./SwapDetailSections";
 import { Timeline } from "./Timeline";
 
 interface Props {
@@ -26,12 +19,10 @@ interface Props {
 }
 
 export function SwapDetailView({ orderId }: Props) {
-  const { order, isLoading, isError, errorMessage, walletConnected } = useOrder(orderId);
+  const { order, orders, isLoading, isError, errorMessage, walletConnected } = useOrder(orderId);
   const series = useOrderOddsSeries(order);
   const { address } = useAccount();
-  const { orders } = useOrders();
-  const { fundingShortfall } = useCowShedOrderFunds(order);
-  const shedFunds = useCowShedFunds(address, orders);
+  const { fundingIssues, shedFunds } = useDashboardFunds(isLoading ? undefined : address, orders);
   const {
     cancel,
     pending,
@@ -82,12 +73,11 @@ export function SwapDetailView({ orderId }: Props) {
         pendingTx={pendingTx}
         cancelError={error}
         cancelNotice={notice}
+        fundingIssue={fundingIssues?.get(order.id)}
         onCancel={() => void cancel()}
         onCheckStatus={checkStatus}
         onResumeSigning={() => void resumeSigning()}
       />
-
-      {order.phase === "live" && fundingShortfall && <FundingShortfallNotice order={order} />}
 
       <div className="grid gap-8 lg:grid-cols-12 lg:gap-10">
         <div className="space-y-8 lg:col-span-8">

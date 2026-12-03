@@ -13,9 +13,10 @@ import { Status } from "./Status";
 
 interface Props {
   order: OrderViewModel;
+  fundingIssue?: string | null;
 }
 
-export function SwapRow({ order }: Props) {
+export function SwapRow({ order, fundingIssue }: Props) {
   const {
     market,
     isPending,
@@ -27,7 +28,7 @@ export function SwapRow({ order }: Props) {
   const status = order.phase === "draft" ? "draft" : order.status;
 
   if (isPending) {
-    return <SwapRowSkeleton href={`/dashboard/${order.id}`} order={order} />;
+    return <SwapRowSkeleton order={order} fundingIssue={fundingIssue} />;
   }
   return (
     <Link
@@ -46,7 +47,7 @@ export function SwapRow({ order }: Props) {
         <div className="min-w-0">
           <div className="flex items-center gap-3">
             <p className="truncate font-serif text-lg leading-tight">{marketQuestion}</p>
-            <Status kind={status} />
+            <Status kind={status} fundingIssue={fundingIssue} />
           </div>
           <p className="mt-1 truncate text-xs text-ink-3">
             {order.nickname}
@@ -79,7 +80,7 @@ export function SwapRow({ order }: Props) {
       {/* Mobile: stacked card */}
       <div className="flex flex-col gap-3 px-4 py-4 sm:px-6 lg:hidden">
         <div className="flex items-center justify-between gap-3">
-          <Status kind={status} />
+          <Status kind={status} fundingIssue={fundingIssue} />
           <span className="num text-xs text-ink-3">
             {formatPercent(currentOdds)} / {formatPercent(order.threshold)}
           </span>
@@ -128,16 +129,19 @@ export function SwapRow({ order }: Props) {
  * stable bits (status, token logos, amount) remain visible while the
  * market-dependent question, dial, chart and odds badge load.
  */
-function SwapRowSkeleton({ href, order }: { href: string; order: OrderViewModel }) {
+function SwapRowSkeleton({ order, fundingIssue }: Props) {
   const status = order.phase === "draft" ? "draft" : order.status;
   return (
-    <Link href={href} className="group block border-b border-rule-soft bg-paper hover:bg-paper-2">
+    <Link
+      href={`/dashboard/${order.id}`}
+      className="group block border-b border-rule-soft bg-paper hover:bg-paper-2"
+    >
       <div className="hidden items-center gap-4 px-6 py-4 lg:grid lg:grid-cols-[60px_1fr_180px_220px_28px]">
         <Shimmer className="h-12 w-12 rounded-full" />
         <div className="min-w-0">
           <div className="flex items-center gap-3">
             <Shimmer className="h-5 w-64 max-w-full" />
-            <Status kind={status} />
+            <Status kind={status} fundingIssue={fundingIssue} />
           </div>
           <Shimmer className="mt-2 h-3 w-40" />
         </div>
@@ -150,7 +154,7 @@ function SwapRowSkeleton({ href, order }: { href: string; order: OrderViewModel 
 
       <div className="flex flex-col gap-3 px-4 py-4 sm:px-6 lg:hidden">
         <div className="flex items-center justify-between gap-3">
-          <Status kind={status} />
+          <Status kind={status} fundingIssue={fundingIssue} />
           <Shimmer className="h-3 w-20" />
         </div>
         <div className="flex items-start gap-3">

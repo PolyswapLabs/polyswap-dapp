@@ -24,7 +24,7 @@ import {
 } from "@/client/pendingTx";
 import { useCreationSigning, usePendingTx } from "@/hooks/usePendingTx";
 import type { TxCall } from "@/client/tx";
-import type { useCowShedFunds } from "@/hooks/useCowShedFunds";
+import type { ShedFunds } from "@/hooks/useDashboardFunds";
 import { getErrorMessage } from "@/utils/errors";
 import { COMPOSABLE_COW } from "@/shared/contracts";
 import { COMPOSABLE_COW_POLLER } from "@/shared/cowShed";
@@ -60,7 +60,7 @@ const FINAL_NOTICE: Partial<Record<string, string>> = {
  */
 export function useCancelSwap(
   order: OrderViewModel | null,
-  shedFunds: ReturnType<typeof useCowShedFunds>,
+  shedFunds: ShedFunds,
   marketQuestion?: string
 ) {
   const { address } = useAccount();

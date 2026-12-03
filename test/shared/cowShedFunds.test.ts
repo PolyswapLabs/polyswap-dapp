@@ -44,7 +44,7 @@ test("only the balance beyond what live orders need is withdrawable", () => {
 });
 
 test("cancelling returns the order's own funds and stranded ones, never another live order's", async () => {
-  const { shedWithdrawable } = await import("@/hooks/useCowShedFunds");
+  const { shedWithdrawable } = await import("@/hooks/useDashboardFunds");
   const snapshot = {
     // 100 pulled for "cancelled", 100 for "live", 50 stranded from an old removed order.
     balances: new Map([[USDC.toLowerCase(), 250n]]),

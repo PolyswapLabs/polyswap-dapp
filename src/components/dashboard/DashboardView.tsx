@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { useAccount } from "wagmi";
-import { useCowShedFunds } from "@/hooks/useCowShedFunds";
+import { useDashboardFunds } from "@/hooks/useDashboardFunds";
 import { useOrders } from "@/hooks/useOrders";
 import { useWalletModal } from "@/components/modals/WalletModalProvider";
 import { PortfolioStrip } from "./PortfolioStrip";
@@ -18,7 +18,7 @@ import { AnimatePresence, motion } from "motion/react";
 export function DashboardView() {
   const { orders, isLoading, isError, errorMessage, walletConnected } = useOrders();
   const { address } = useAccount();
-  const shedFunds = useCowShedFunds(address, orders);
+  const { fundingIssues, shedFunds } = useDashboardFunds(isLoading ? undefined : address, orders);
   const wallet = useWalletModal();
   const [tab, setTab] = useState<DashboardTab>("all");
 
@@ -61,7 +61,7 @@ export function DashboardView() {
               <MotionList className="-mx-4 sm:mx-0">
                 {filtered.map((o) => (
                   <MotionItem key={o.id}>
-                    <SwapRow order={o} />
+                    <SwapRow order={o} fundingIssue={fundingIssues?.get(o.id)} />
                   </MotionItem>
                 ))}
               </MotionList>
