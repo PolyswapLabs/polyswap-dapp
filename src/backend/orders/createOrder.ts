@@ -258,15 +258,18 @@ async function prepareOrder(
 ): Promise<PreparedOrder> {
   const terms = orderTerms(plan, sentinel);
   const trading = { protocolVersion: plan.protocolVersion, negRisk: plan.market.neg_risk };
-  if (plan.wallet === "safe") return prepareSafeOrder(plan.input.owner, terms, trading);
   try {
-    return await prepareCowShedOrder(plan.input.owner, terms, trading);
+    const prepare = plan.wallet === "safe" ? prepareSafeOrder : prepareCowShedOrder;
+    return await prepare(plan.input.owner, terms, trading);
   } catch (error) {
+    const isSafe = plan.wallet === "safe";
     reject({
       status: 503,
       error: "Order setup unavailable",
-      message: "Could not prepare your order with CoW Protocol. Please try again.",
-      code: "COW_SHED_SETUP_FAILED",
+      message: isSafe
+        ? "Could not verify your Safe's CoW Protocol setup. Please try again."
+        : "Could not prepare your order with CoW Protocol. Please try again.",
+      code: isSafe ? "SAFE_COW_SETUP_FAILED" : "COW_SHED_SETUP_FAILED",
       cause: error,
     });
   }

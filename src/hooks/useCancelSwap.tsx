@@ -11,7 +11,7 @@ import { getOrderById } from "@/client/api/polyswapApi";
 import { erc20Abi, parseAbi, type Address, type Hex } from "viem";
 import { planCancel, removeOrderCalls, type CancelOutcome } from "@/client/orders/cancelSwap";
 import { finalizeRemoval } from "@/client/orders/finalizeRemoval";
-import { resumeCowShedCalls } from "@/client/orders/createOrder";
+import { resumeCowShedCalls, resumeSafeCalls } from "@/client/orders/createOrder";
 import {
   clearCreationSigning,
   clearPendingTx,
@@ -214,7 +214,9 @@ export function useCancelSwap(
               order.sellAmountWei,
               allowance
             )
-          : creation.calls;
+          : order.ownerType === "safe"
+            ? await resumeSafeCalls(publicClient, order.owner, creation.calls)
+            : creation.calls;
       setSigning({
         action: "create",
         calls: readPendingTx(address, target) ? [] : calls,

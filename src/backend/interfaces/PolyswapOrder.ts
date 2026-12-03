@@ -145,13 +145,10 @@ export interface SafeOrderTxs {
   kind: "safe";
   tx: ApiTxCall;
   batchTx: ApiTxCall[];
-  /**
-   * Self-call that installs CoW's ExtensibleFallbackHandler on a fresh Safe.
-   * Null when the Safe already has the right handler (or detection failed).
-   * When present, prepend to whichever calls are submitted so the very first
-   * order leaves the Safe fully provisioned.
-   */
+  /** Safe self-call to install CoW's ExtensibleFallbackHandler, when needed. */
   fallbackSetupTx: ApiTxCall | null;
+  /** Safe self-call to set ComposableCoW as the domain verifier after fallback handler setup. */
+  domainVerifierSetupTx?: ApiTxCall | null;
   vaultRelayer: Address;
 }
 

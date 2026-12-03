@@ -78,6 +78,7 @@ export function useSafeSignFlow(targetArg: PendingTxTarget, safeAddress: Address
         const { id } = await sendCallsAsync({
           account: safeAddress,
           chainId: polygon.id,
+          forceAtomic: calls.length > 1,
           calls: calls.map(({ to, data, value }) => ({ to, data, value })),
         });
         return { safeTxHash: id as Hash, via: "5792" };

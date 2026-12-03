@@ -12,6 +12,7 @@ import { useSafeSignFlow } from "@/hooks/safe/useSafeSignFlow";
 import { useTxSignModalFlow } from "@/hooks/useTxSignModalFlow";
 import { polygonscanTxUrl } from "@/utils/links";
 import { isUserRejection } from "@/utils/errors";
+import { safeCowSetupAction } from "@/shared/safeCowSetup";
 import type { PendingTxTarget } from "@/client/pendingTx";
 import type { TxCall, TxFlow, TxFlowPhase, TxStep } from "@/client/tx";
 
@@ -113,6 +114,11 @@ function TxSignModalView({
   );
   const { chainId, connector } = useAccount();
   const copy = WALLET_COPY[wallet];
+  const setsCowVerifier =
+    wallet === "safe" &&
+    calls.some((call) => safeCowSetupAction(call, account) === "domainVerifier");
+  const verifierNotice =
+    "This transaction sets ComposableCoW as your Safe’s Polygon CoW domain verifier, replacing any existing verifier for that domain.";
 
   // Hold the latest onConfirmed in a ref so we can fire it exactly once on
   // success without putting it in the deps (which would re-run the effect on
@@ -161,7 +167,7 @@ function TxSignModalView({
         return (
           <ReviewScreen
             summary={summary}
-            body={copy.review}
+            body={setsCowVerifier ? verifierNotice : copy.review}
             onClose={onClose}
             onContinue={sendTransaction}
           />
@@ -170,7 +176,11 @@ function TxSignModalView({
         return (
           <ReviewScreen
             summary={summary}
-            body="Your wallet changed networks. Make sure it’s on Polygon before signing."
+            body={
+              setsCowVerifier
+                ? `Your wallet changed networks. Make sure it’s on Polygon before signing. ${verifierNotice}`
+                : "Your wallet changed networks. Make sure it’s on Polygon before signing."
+            }
             onClose={onClose}
             onContinue={sendTransaction}
           />

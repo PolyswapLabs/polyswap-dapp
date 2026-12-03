@@ -46,6 +46,7 @@ function hasOrderTxs(d: Record<string, unknown>): boolean {
         Array.isArray(d.batchTx) &&
         d.batchTx.every(isApiTxCall) &&
         (d.fallbackSetupTx === null || isApiTxCall(d.fallbackSetupTx)) &&
+        (d.domainVerifierSetupTx == null || isApiTxCall(d.domainVerifierSetupTx)) &&
         typeof d.vaultRelayer === "string"
       );
     case "cowshed":

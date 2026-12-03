@@ -4,6 +4,7 @@ import type { Expiry, Slippage } from "@/hooks/useCreateOrderForm";
 import { toTxCall, type TxCall } from "@/client/tx";
 import { DAY_MS } from "@/utils/time";
 import { COMPOSABLE_COW_POLLER } from "@/shared/cowShed";
+import { buildSafeCowSetup, safeCowSetupAction } from "@/shared/safeCowSetup";
 
 export const EXPIRY_OPTIONS: ReadonlyArray<{
   value: Expiry;
@@ -65,8 +66,18 @@ export function computeMinBuyAmount(
   return scaled > 0n ? scaled.toString() : "1";
 }
 
+type SafeSetupTransactions = Partial<
+  Pick<SafeOrderTxs, "fallbackSetupTx" | "domainVerifierSetupTx">
+>;
 type SafeOrderTransactions = Pick<SafeOrderTxs, "tx" | "batchTx"> &
-  Partial<Pick<SafeOrderTxs, "fallbackSetupTx">> & { sellAmount: string };
+  SafeSetupTransactions & { sellAmount: string };
+
+function safeSetupCalls({
+  fallbackSetupTx,
+  domainVerifierSetupTx,
+}: SafeSetupTransactions): TxCall[] {
+  return [fallbackSetupTx, domainVerifierSetupTx].flatMap((tx) => (tx ? [toTxCall(tx)] : []));
+}
 
 /** The Safe batch for a new order, given the vault relayer's current allowance. */
 export function buildSafeCalls(order: SafeOrderTransactions, allowance: bigint): TxCall[] {
@@ -76,10 +87,20 @@ export function buildSafeCalls(order: SafeOrderTransactions, allowance: bigint):
       ? [toTxCall(order.tx)]
       : order.batchTx.map((tx) => toTxCall(tx));
 
-  // Fresh Safes ship with the default CompatibilityFallbackHandler, but CoW
-  // needs ExtensibleFallbackHandler to read EIP-1271 sigs. The backend returns
-  // this self-call only when the swap-out is required.
-  return order.fallbackSetupTx ? [toTxCall(order.fallbackSetupTx), ...baseCalls] : baseCalls;
+  return [...safeSetupCalls(order), ...baseCalls];
+}
+
+/** Refreshes Safe setup for an unsigned draft, including drafts saved before verifier setup. */
+export async function resumeSafeCalls(
+  client: Parameters<typeof buildSafeCowSetup>[0],
+  safe: Address,
+  savedCalls: TxCall[]
+): Promise<TxCall[]> {
+  const setup = await buildSafeCowSetup(client, safe);
+  return [
+    ...safeSetupCalls(setup),
+    ...savedCalls.filter((call) => !safeCowSetupAction(call, safe)),
+  ];
 }
 
 /**

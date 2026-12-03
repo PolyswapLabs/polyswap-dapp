@@ -13,7 +13,6 @@ import {
   createCowAppDataHashOrDefault,
   createRegisteredCowAppDataHash,
 } from "@/backend/services/cowAppDataService";
-import { buildFallbackHandlerSetupTx } from "@/backend/services/safeFallbackHandlerService";
 import {
   createConditionalOrderParams,
   encodeApproveMaxCalldata,
@@ -21,6 +20,7 @@ import {
   newOrderSalt,
 } from "@/backend/services/transactionEncodingService";
 import { COMPOSABLE_COW, VAULT_RELAYER } from "@/shared/contracts";
+import { buildSafeCowSetup } from "@/shared/safeCowSetup";
 import {
   COMPOSABLE_COW_POLLER,
   encodeRegisterFromShed,
@@ -46,6 +46,7 @@ export async function prepareSafeOrder(
   terms: OrderTerms,
   trading: TradingContext
 ): Promise<PreparedOrder> {
+  const setup = await buildSafeCowSetup(getPublicClient(), safe);
   const appData = await createCowAppDataHashOrDefault();
   const ownership = safeOwnership(safe);
   const params = createConditionalOrderParams(
@@ -72,9 +73,7 @@ export async function prepareSafeOrder(
         },
         createTx,
       ],
-      // Fresh Safes haven't installed CoW's ExtensibleFallbackHandler yet. The frontend prepends
-      // this self-call to whichever path it submits. Null when not needed or detection failed.
-      fallbackSetupTx: await buildFallbackHandlerSetupTx(safe),
+      ...setup,
       vaultRelayer: VAULT_RELAYER,
     },
   };

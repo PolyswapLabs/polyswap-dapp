@@ -78,6 +78,7 @@ function createOrderReturning(t: TestContext, data: unknown) {
 
 for (const [name, data] of [
   ["a Safe order", safeOrder],
+  ["a Safe order with domain verifier setup", { ...safeOrder, domainVerifierSetupTx: apiTx }],
   ["a CoW Shed order", cowShedOrder],
   ["a CoW Shed order without approval", { ...cowShedOrder, approvalTx: null }],
 ] as const) {
@@ -91,6 +92,7 @@ for (const [name, data] of [
   ["a CoW Shed order without shed", { ...cowShedOrder, shed: undefined }],
   ["an order without kind", { ...safeOrder, kind: undefined }],
   ["a Safe order without tx", { ...safeOrder, tx: undefined }],
+  ["a malformed Safe domain verifier call", { ...safeOrder, domainVerifierSetupTx: {} }],
 ] as const) {
   test(`the create-order response rejects ${name}`, async (t) => {
     await assert.rejects(createOrderReturning(t, data), /Invalid API response/);
