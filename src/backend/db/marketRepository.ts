@@ -7,6 +7,9 @@ import type { StoredMarket } from "@/backend/services/marketSyncDiff";
 
 const log = createLogger("db-markets");
 
+/** markets.slug is VARCHAR(255). */
+const MAX_SLUG_LENGTH = 255;
+
 /** No cursor means the first batch: Nile delivers a bound empty string as NULL, matching nothing. */
 export function missingSearchVectorIdsQuery(cursor: string | null, batchSize: number): Prisma.Sql {
   const afterCursor = cursor === null ? Prisma.empty : Prisma.sql`AND id > ${cursor}`;
@@ -33,33 +36,110 @@ export function resolveMarketIdentifiers(
   return resolved;
 }
 
+async function writeMarket(client: Prisma.TransactionClient, market: Market): Promise<void> {
+  const data = {
+    slug: market.slug,
+    eventSlug: market.eventSlug ?? null,
+    question: market.question,
+    description: market.description ?? null,
+    category: market.category ?? null,
+    tags: market.tags,
+    outcomes: market.outcomes as Prisma.InputJsonValue,
+    volume: new Prisma.Decimal(market.volume ?? 0),
+    liquidity: new Prisma.Decimal(market.liquidity ?? 0),
+    endDate: market.endDate ?? null,
+    clobTokenIds: market.clobTokenIds,
+    protocolVersion: market.protocolVersion,
+    positionIds: market.positionIds,
+    conditionId: market.conditionId,
+    active: market.active,
+    negRisk: market.negRisk,
+    updatedAt: new Date(),
+  } satisfies Prisma.MarketUpdateInput;
+
+  await client.market.upsert({
+    where: { id: market.id },
+    create: { id: market.id, ...data },
+    update: data,
+  });
+}
+
+/**
+ * Deletes the given markets except those an order or sentinel uses.
+ *
+ * The lock and the check must stay separate statements. Saving an order or
+ * sentinel locks its market row, so taking the lock first waits for any save in
+ * progress, and the DELETE then sees it. Checked in one statement, that save
+ * would be missed: its order would lose its market, or its sentinel be deleted.
+ */
+async function deleteUnused(tx: Prisma.TransactionClient, ids: string[]): Promise<number> {
+  await tx.$queryRaw`SELECT id FROM markets WHERE id = ANY(${ids}::text[]) ORDER BY id FOR UPDATE`;
+  return tx.$executeRaw`
+    DELETE FROM markets m
+    WHERE m.id = ANY(${ids}::text[])
+      AND NOT EXISTS (SELECT 1 FROM polyswap_orders o WHERE o.market_id = m.id)
+      AND NOT EXISTS (SELECT 1 FROM polymarket_sentinels s WHERE s.market_id = m.id)
+  `;
+}
+
+/** Unique because it ends with the market's own id. */
+function retiredSlug(slug: string, id: string): string {
+  const suffix = `-old-${id}`;
+  return slug.slice(0, MAX_SLUG_LENGTH - suffix.length) + suffix;
+}
+
 export const marketRepository = {
   async upsertMarket(market: Market): Promise<void> {
-    const data = {
-      slug: market.slug,
-      eventSlug: market.eventSlug ?? null,
-      question: market.question,
-      description: market.description ?? null,
-      category: market.category ?? null,
-      tags: market.tags,
-      outcomes: market.outcomes as Prisma.InputJsonValue,
-      volume: new Prisma.Decimal(market.volume ?? 0),
-      liquidity: new Prisma.Decimal(market.liquidity ?? 0),
-      endDate: market.endDate ?? null,
-      clobTokenIds: market.clobTokenIds,
-      protocolVersion: market.protocolVersion,
-      positionIds: market.positionIds,
-      conditionId: market.conditionId,
-      active: market.active,
-      negRisk: market.negRisk,
-      updatedAt: new Date(),
-    } satisfies Prisma.MarketUpdateInput;
+    await writeMarket(prisma, market);
+  },
 
-    await prisma.market.upsert({
-      where: { id: market.id },
-      create: { id: market.id, ...data },
-      update: data,
+  /** For each market whose slug another row holds: market id -> id of that row. */
+  async findSlugHolders(markets: Market[]): Promise<Map<string, string>> {
+    if (markets.length === 0) return new Map();
+    const rows = await prisma.market.findMany({
+      where: { slug: { in: markets.map((market) => market.slug) } },
+      select: { id: true, slug: true },
     });
+    const idBySlug = new Map(rows.map((row) => [row.slug, row.id]));
+    const holders = new Map<string, string>();
+    for (const market of markets) {
+      const holderId = idBySlug.get(market.slug);
+      if (holderId !== undefined && holderId !== market.id) holders.set(market.id, holderId);
+    }
+    return holders;
+  },
+
+  /**
+   * Saves a market whose slug another row holds, all or nothing. The holder is
+   * deleted only if `holderClosed` and no order or sentinel uses it. Otherwise
+   * it is renamed and hidden from search; everything that refers to it does so
+   * by id. If it is in fact still open, its own sync write restores it.
+   */
+  async takeOverSlug(
+    market: Market,
+    holderId: string,
+    holderClosed: boolean
+  ): Promise<"deleted" | "renamed" | "already free"> {
+    return prisma.$transaction(
+      async (tx) => {
+        // Renaming first also proves the holder still has this slug; an earlier
+        // takeover in the same sync may have moved it.
+        const renamed = await tx.market.updateMany({
+          where: { id: holderId, slug: market.slug },
+          data: { slug: retiredSlug(market.slug, holderId), active: false },
+        });
+        const deleted =
+          renamed.count > 0 && holderClosed && (await deleteUnused(tx, [holderId])) > 0;
+        await writeMarket(tx, market);
+        if (deleted) return "deleted";
+        return renamed.count > 0 ? "renamed" : "already free";
+      },
+      { timeout: 30_000 }
+    );
+  },
+
+  async deleteUnusedMarkets(ids: string[]): Promise<number> {
+    return prisma.$transaction((tx) => deleteUnused(tx, ids), { timeout: 60_000 });
   },
 
   /** The stored fields market sync compares against Gamma. */
@@ -130,23 +210,38 @@ export const marketRepository = {
     }
   },
 
-  async removeEndedMarkets(): Promise<number> {
+  /** `stillOpen` spares markets whose stored end date is out of date. */
+  async removeEndedMarkets(
+    stillOpen: ReadonlySet<string> = new Set(),
+    batchSize: number = 1000
+  ): Promise<number> {
     const now = new Date();
-    // Ended markets still referenced by an order are kept (the detail page
-    // needs their title + event slug, and the FK is onDelete:SetNull so a
-    // delete would null the order's marketId). Flag them inactive so they drop
-    // out of search; getMarketById still resolves them by id.
+    // Ended markets an order or sentinel uses are kept: the detail page needs
+    // their title and event slug, and deleting one would null the order's
+    // marketId and cascade to the sentinel. Flag them inactive so they drop out
+    // of search; getMarketById still resolves them by id.
     const deactivated = await prisma.market.updateMany({
-      where: { endDate: { lt: now }, active: true, orders: { some: {} } },
+      where: {
+        endDate: { lt: now },
+        active: true,
+        OR: [{ orders: { some: {} } }, { sentinels: { some: {} } }],
+      },
       data: { active: false },
     });
     if (deactivated.count > 0) {
-      log.info(`deactivated ${deactivated.count} ended markets still linked to orders`);
+      log.info(`deactivated ${deactivated.count} ended markets still in use`);
     }
-    const { count } = await prisma.market.deleteMany({
-      where: { endDate: { lt: now }, orders: { none: {} } },
+
+    const ended = await prisma.market.findMany({
+      where: { endDate: { lt: now }, orders: { none: {} }, sentinels: { none: {} } },
+      select: { id: true },
     });
-    return count;
+    const ids = ended.map((row) => row.id).filter((id) => !stillOpen.has(id));
+    let removed = 0;
+    for (let i = 0; i < ids.length; i += batchSize) {
+      removed += await this.deleteUnusedMarkets(ids.slice(i, i + batchSize));
+    }
+    return removed;
   },
 
   async getMarketById(id: string): Promise<MarketRow | null> {
