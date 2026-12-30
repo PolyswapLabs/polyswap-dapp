@@ -42,7 +42,7 @@ test("a failed bulk request rejects every caller in that batch, and later loads 
   let fail = true;
   const load = createRequestBatcher<string>({
     loadMany: async (keys) => {
-      if (fail) throw new Error("CLOB /batch-prices-history failed: 429");
+      if (fail) throw new Error("bulk request failed: 429");
       return new Map(keys.map((k) => [k, k]));
     },
     maxBatchSize: 20,

@@ -76,7 +76,7 @@ export function useMarket(identifier: string, opts: { track?: boolean } = {}) {
 }
 
 /**
- * Real Polymarket CLOB price history for the YES side of a binary market.
+ * Real Polymarket price history for the YES side of a binary market.
  * `days` clips to the most recent N days; pass 0 for the full series.
  */
 export function useMarketPriceHistory(tokenId: string | null | undefined, days = 60) {

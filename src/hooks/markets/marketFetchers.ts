@@ -1,8 +1,5 @@
-import {
-  fetchClobPriceHistory,
-  fetchClobPrices,
-  type ClobHistoryPoint,
-} from "@/shared/polymarket/clob";
+import { fetchClobPrices } from "@/shared/polymarket/clob";
+import { fetchPriceHistory, type PriceHistoryPoint } from "@/shared/polymarket/priceHistory";
 import {
   isSuccessEnvelope,
   readApiResponse,
@@ -166,9 +163,9 @@ export async function fetchRecommendedMarkets({
 export async function fetchRecentPriceHistory(
   tokenId: string | null | undefined,
   days: number
-): Promise<ClobHistoryPoint[]> {
+): Promise<PriceHistoryPoint[]> {
   if (!tokenId) return [];
-  const all = await fetchClobPriceHistory(tokenId);
+  const all = await fetchPriceHistory(tokenId);
   if (days <= 0 || all.length === 0) return all;
   const cutoff = Math.floor(Date.now() / 1000) - days * SECONDS_PER_DAY;
   const recent = all.filter((point) => point.t >= cutoff);
